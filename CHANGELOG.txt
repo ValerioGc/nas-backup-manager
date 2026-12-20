@@ -2,6 +2,12 @@
 
 All notable changes to nas-backup-manager are documented in this file.
 
+## [0.9.3]
+
+### Changed
+
+- Update dependencies and improve folder path styling in OriginDestinationStep.vue.
+
 ## [0.9.2]
 
 ### Changed
