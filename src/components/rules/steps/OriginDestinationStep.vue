@@ -105,7 +105,7 @@ async function pick(kind: FolderKind) {
                   <img class="app_icon" :src="diskIcon" alt="" aria-hidden="true" />
                   {{ field.shown.disk }}
                 </span>
-                <span class="folder_path">/{{ field.shown.path }}</span>
+                <span class="folder_path nas_selectable">/{{ field.shown.path }}</span>
               </p>
               <p v-else class="folder_empty">{{ t.folders.notSelected }}</p>
               <button

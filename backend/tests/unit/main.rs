@@ -50,7 +50,7 @@ async fn serves_the_interface_and_nothing_outside_it() {
         ("/../secret", StatusCode::BAD_REQUEST),
         ("/missing.css", StatusCode::NOT_FOUND),
     ] {
-        let response = static_file(state.clone(), uri.parse().unwrap()).await;
+        let response = static_file(state.clone(), uri.parse().unwrap(), HeaderMap::new()).await;
         assert_eq!(response.status(), status, "{uri}");
     }
     for (uri, mime) in [
@@ -58,7 +58,7 @@ async fn serves_the_interface_and_nothing_outside_it() {
         ("/app.js", "text/javascript; charset=utf-8"),
         ("/data.bin", "application/octet-stream"),
     ] {
-        let response = static_file(state.clone(), uri.parse().unwrap()).await;
+        let response = static_file(state.clone(), uri.parse().unwrap(), HeaderMap::new()).await;
         assert_eq!(response.headers()[header::CONTENT_TYPE], mime, "{uri}");
         assert_eq!(
             response.headers()[header::CACHE_CONTROL],
@@ -68,7 +68,12 @@ async fn serves_the_interface_and_nothing_outside_it() {
     }
     fs::create_dir_all(dir.join("assets")).unwrap();
     fs::write(dir.join("assets/index-abc.js"), "script").unwrap();
-    let asset = static_file(state.clone(), "/assets/index-abc.js".parse().unwrap()).await;
+    let asset = static_file(
+        state.clone(),
+        "/assets/index-abc.js".parse().unwrap(),
+        HeaderMap::new(),
+    )
+    .await;
     assert_eq!(
         asset.headers()[header::CACHE_CONTROL],
         "public, max-age=31536000, immutable"
