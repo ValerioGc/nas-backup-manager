@@ -3,7 +3,7 @@
   "app": {
     "id": "nas-backup-manager",
     "name": "Backup Manager",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "icon": "icon.svg",
     "category": "storage",
     "system": false
