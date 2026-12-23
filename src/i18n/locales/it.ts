@@ -38,6 +38,9 @@ export const it = {
   deleteTitle: 'Eliminare la regola?',
   deleteMessage: 'La regola {name} verrà eliminata. I file già copiati restano invariati.',
   deleteConfirm: 'Elimina',
+  deleteKey: 'Rimuovi anche la chiave della regola',
+  deleteKeyNote:
+    'Le copie cifrate restano nella destinazione insieme al file della chiave, che le apre con la password della regola.',
   frequencyNames: {
     daily: 'Giornaliero',
     weekly: 'Settimanale',
@@ -130,6 +133,12 @@ export const it = {
     batchRenameDescription: 'Rinomina più file con un’unica operazione.',
     archive: 'Crea un archivio',
     archiveDescription: 'Raggruppa i file selezionati in un archivio.',
+    encrypt: 'Cifratura delle copie',
+    encryptDescription: 'Ogni copia viene cifrata dal motore di cifratura del NAS.',
+    encryptUnavailable: 'Non disponibile, il motore di cifratura non è attivo.',
+    encryptWithArchive: 'Non disponibile insieme a un archivio.',
+    encryptInPlace: 'Non disponibile per una regola che agisce nella cartella origine.',
+    archiveWithEncrypt: 'Non disponibile insieme alla cifratura.',
     notSaved: 'Le operazioni vengono salvate insieme alla regola.',
   },
   operationModals: {
@@ -152,6 +161,25 @@ export const it = {
     passwordMismatch: 'Le password non corrispondono.',
     encryptFileInfo: 'Cifra anche i nomi e le informazioni dei file',
     verifyArchive: 'Verifica l’archivio al termine della creazione',
+    encryptTitle: 'Cifratura delle copie',
+    useDefaultPassword: 'Password predefinita del NAS',
+    encryptMinimum: 'La password richiede almeno 14 caratteri.',
+    encryptKeySet:
+      'La regola ha una propria password. Il cambio della password ha effetto subito, anche senza salvare la regola.',
+    changePassword: 'Cambia password',
+    currentPassword: 'Password attuale',
+    newPassword: 'Nuova password',
+    confirmNewPassword: 'Conferma nuova password',
+    applyPassword: 'Aggiorna password',
+    passwordChanged:
+      'Password della regola aggiornata. Il file della chiave nella destinazione viene riscritto alla prossima esecuzione.',
+    passwordNotChanged: 'Password della regola non aggiornata.',
+    removeRuleKey: 'Rimuovi la chiave della regola',
+    rulePassword: 'Password della regola',
+    removeRuleKeyNote:
+      'Alla prossima esecuzione le copie vengono cifrate di nuovo con la password predefinita. Il file della chiave della regola resta nella destinazione per le copie non riscritte.',
+    encryptKeyFile:
+      'Il file della chiave viene copiato accanto al backup, le copie si aprono solo con la password.',
   },
   filter: {
     action: 'Azione',

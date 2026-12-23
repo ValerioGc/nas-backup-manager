@@ -1,12 +1,18 @@
 //! Backup rules with their model, validation and storage. Passwords are stored encrypted and never
-//! go back to the browser, and a rule saved with an empty password keeps the previous one.
+//! go back to the browser, and a rule saved with an empty password keeps the previous one. The
+//! password of an encrypting rule is never stored, it only closes the key the engine creates for
+//! the rule.
 
 pub mod filters;
 pub mod rename;
 pub mod schedule;
 pub mod secrets;
 
-use crate::{runs::runner::Runner, ApiError, AppState};
+use crate::{
+    launcher::{cipher, client::Launcher},
+    runs::runner::{now_ms, Runner},
+    ApiError, AppState,
+};
 use aes_gcm::Aes256Gcm;
 use axum::{
     extract::{Path as UrlPath, State},
@@ -143,13 +149,11 @@ pub struct FileOperationConfigurations {
 
 impl FileOperationConfigurations {
     fn passwords(&self) -> impl Iterator<Item = &String> {
-        let archive = self.archive.iter().map(|archive| &archive.password);
-        archive.chain(self.encrypt.iter().map(|encrypt| &encrypt.password))
+        self.archive.iter().map(|archive| &archive.password)
     }
 
     fn passwords_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        let archive = self.archive.iter_mut().map(|archive| &mut archive.password);
-        archive.chain(self.encrypt.iter_mut().map(|encrypt| &mut encrypt.password))
+        self.archive.iter_mut().map(|archive| &mut archive.password)
     }
 }
 
@@ -173,12 +177,33 @@ pub struct ArchiveConfiguration {
     pub verify_archive: bool,
 }
 
+/// Encryption of the copies by the engine of the NAS.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CryptConfiguration {
-    pub mode: String,
-    pub output: String,
+    /// `default` for the default password of the NAS, `rule` for a password of the rule.
+    pub lock: String,
+    /// Key of the rule in the engine, set by the backend once the key exists.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Password of a new key of the rule, read once and never stored or sent back.
+    #[serde(default, skip_serializing)]
     pub password: String,
+    /// Password of the saved key of the rule, sent to remove that key when the rule moves to the
+    /// default password. Read once and never stored or sent back.
+    #[serde(default, skip_serializing)]
+    pub forget: String,
+}
+
+impl CryptConfiguration {
+    /// Who opens the copies, `None` while the key of the rule does not exist.
+    pub fn lock(&self) -> Option<cipher::Lock> {
+        match (self.lock.as_str(), &self.key) {
+            ("default", _) => Some(cipher::Lock::Default),
+            (_, Some(key)) => Some(cipher::Lock::Rule(key.clone())),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -415,7 +440,7 @@ pub async fn create_rule(
     State(state): State<AppState>,
     Json(rule): Json<BackupRule>,
 ) -> Result<(StatusCode, Json<BackupRule>), ApiError> {
-    let rule = normalized(rule)?;
+    let mut rule = normalized(rule)?;
     validate_rule(&rule)?;
     if load(&state.database, &state.secret_cipher, &rule.id)
         .await?
@@ -424,6 +449,7 @@ pub async fn create_rule(
         return Err(ApiError::conflict("A rule with this id exists already."));
     }
     require_passwords(&rule)?;
+    prepare_key(state.runner.launcher(), &mut rule, None).await?;
     save(&state.database, &state.secret_cipher, &rule, false).await?;
     state.runner.rules_changed(Some(&rule.id)).await;
     Ok((StatusCode::CREATED, Json(without_passwords(rule))))
@@ -449,6 +475,7 @@ pub async fn update_rule(
     }
     keep_passwords(&mut rule, &current.rule);
     require_passwords(&rule)?;
+    prepare_key(state.runner.launcher(), &mut rule, Some(&current.rule)).await?;
     // A new origin, destination or sync mode means the previous copies no longer belong to the rule
     // and stay where they are.
     let forget = layout(&rule) != layout(&current.rule);
@@ -457,12 +484,48 @@ pub async fn update_rule(
     Ok(Json(without_passwords(rule)))
 }
 
+/// Deletion of a rule, with the password of its key when that key goes too.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deletion {
+    #[serde(default)]
+    pub key_password: String,
+}
+
+/// Key of the rule in the engine, when the rule has a password of its own.
+fn rule_key(rule: &BackupRule) -> Option<&str> {
+    rule.operation_configurations
+        .encrypt
+        .as_ref()
+        .filter(|encrypt| encrypt.lock == "rule")
+        .and_then(|encrypt| encrypt.key.as_deref())
+}
+
+/// Removes the key of a rule from the engine. A key already gone counts as removed.
+async fn remove_key(launcher: &Launcher, key: &str, password: &str) -> Result<(), ApiError> {
+    match launcher.remove_rule_key(key, password).await {
+        Err(code) if code != "key_not_found" => Err(key_refusal(&code)),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes a rule, and first the key of the rule when its password comes with the request.
 pub async fn delete_rule(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
+    deletion: Option<Json<Deletion>>,
 ) -> Result<StatusCode, ApiError> {
     if state.runner.is_running(&id) {
         return Err(ApiError::conflict("The rule is running, stop it first."));
+    }
+    let Json(deletion) = deletion.unwrap_or_default();
+    if !deletion.key_password.is_empty() {
+        let current = load(&state.database, &state.secret_cipher, &id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("No such rule."))?;
+        if let Some(key) = rule_key(&current.rule) {
+            remove_key(state.runner.launcher(), key, &deletion.key_password).await?;
+        }
     }
     let deleted = sqlx::query("DELETE FROM backup_rules WHERE id = ?")
         .bind(&id)
@@ -473,6 +536,33 @@ pub async fn delete_rule(
         return Err(ApiError::not_found("No such rule."));
     }
     state.runner.rules_changed(Some(&id)).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// Changes the password of the key of a rule. The key stays the same, so the copies already
+/// written open with the new password.
+pub async fn change_key_password(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(change): Json<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    let current = load(&state.database, &state.secret_cipher, &id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("No such rule."))?;
+    let key = rule_key(&current.rule)
+        .ok_or_else(|| ApiError::bad_request("The rule has no password of its own."))?;
+    state
+        .runner
+        .launcher()
+        .change_rule_password(key, &change.current, &change.new)
+        .await
+        .map_err(|code| key_refusal(&code))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -559,11 +649,59 @@ fn keep_passwords(rule: &mut BackupRule, current: &BackupRule) {
             archive.password.clone_from(&before.password);
         }
     }
-    if let (Some(encrypt), Some(before)) = (&mut configurations.encrypt, &saved.encrypt) {
-        if encrypt.password.is_empty() {
-            encrypt.password.clone_from(&before.password);
+}
+
+/// Error for a refusal of the engine about the key of a rule.
+fn key_refusal(code: &str) -> ApiError {
+    match code {
+        "weak_password" => {
+            ApiError::bad_request("The password of the encryption needs at least 14 characters.")
         }
+        "wrong_password" => ApiError::bad_request("The password of the encryption is wrong."),
+        "key_not_found" => ApiError::conflict("The key of the rule does not exist."),
+        "not_active" | "unavailable" => ApiError::conflict("The encryption engine is not active."),
+        _ => ApiError::conflict(format!("The encryption engine refused the key ({code}).")),
     }
+}
+
+/// Gives an encrypting rule the key that opens its copies. The key of a saved rule stays, and a
+/// rule without one gets a new key closed with the password it sent, which is then dropped. A rule
+/// moving to the default password removes its own key when the password of that key comes along.
+pub async fn prepare_key(
+    launcher: &Launcher,
+    rule: &mut BackupRule,
+    current: Option<&BackupRule>,
+) -> Result<(), ApiError> {
+    let id = rule.id.clone();
+    let Some(encrypt) = rule.operation_configurations.encrypt.as_mut() else {
+        return Ok(());
+    };
+    let password = std::mem::take(&mut encrypt.password);
+    let forget = std::mem::take(&mut encrypt.forget);
+    encrypt.key = None;
+    let saved = current.and_then(rule_key).map(str::to_owned);
+    if encrypt.lock != "rule" {
+        if let Some(key) = saved.filter(|_| !forget.is_empty()) {
+            remove_key(launcher, &key, &forget).await?;
+        }
+        return Ok(());
+    }
+    if let Some(key) = saved {
+        encrypt.key = Some(key);
+        return Ok(());
+    }
+    if password.is_empty() {
+        return Err(ApiError::bad_request(
+            "The password of the encryption is required.",
+        ));
+    }
+    let key = cipher::key_name(&id, now_ms());
+    launcher
+        .create_rule_key(&key, &password)
+        .await
+        .map_err(|code| key_refusal(&code))?;
+    encrypt.key = Some(key);
+    Ok(())
 }
 
 fn require_passwords(rule: &BackupRule) -> Result<(), ApiError> {
@@ -727,8 +865,12 @@ fn validate_operations(rule: &BackupRule) -> Result<(), ApiError> {
             return Err(ApiError::bad_request("Duplicate file operation."));
         }
     }
-    if rule.operations.contains(&FileOperation::Encrypt) {
-        return Err(ApiError::bad_request("Encryption is not available yet."));
+    if rule.operations.contains(&FileOperation::Encrypt)
+        && (rule.operations.contains(&FileOperation::Archive) || rule.same_destination)
+    {
+        return Err(ApiError::bad_request(
+            "Encryption works on copies, without an archive and outside the origin.",
+        ));
     }
     let configurations = &rule.operation_configurations;
     for (operation, configured, name) in [
@@ -790,9 +932,12 @@ fn validate_operation_options(
         }
     }
     if let Some(encrypt) = &configurations.encrypt {
-        if !matches!(encrypt.mode.as_str(), "encrypt" | "decrypt")
-            || !matches!(encrypt.output.as_str(), "single" | "folder" | "singlefile")
-            || encrypt.password.len() > 4096
+        if !matches!(encrypt.lock.as_str(), "default" | "rule")
+            || encrypt.password.len() > 1024
+            || encrypt
+                .key
+                .as_deref()
+                .is_some_and(|key| !cipher::valid_key(key))
         {
             return Err(ApiError::bad_request("Encryption options are invalid."));
         }

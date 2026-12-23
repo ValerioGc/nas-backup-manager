@@ -1,11 +1,22 @@
 //! Copies a rule from origin to destination one folder at a time, recording each copy in
 //! `rule_files`. A mirror removes only recorded copies whose original is gone, through the disk
 //! trash, and an automatic run that would remove more than `removable` copies stops first.
+//!
+//! An encrypting rule hands its files to the encryption engine in groups, which writes each copy
+//! as `name.gpg` straight from its original, so nothing readable is ever written in the backup.
+//! The record keeps the size and time of the original, so an unchanged file is not copied again
+//! although its encrypted copy differs, and the key that encrypted the copy, so a copy made in
+//! clear or with another key is written again in place. A file already encrypted in the origin is
+//! copied as it is.
 
 use crate::{
     files::{
         storage,
         trash::{Trash, TRASH},
+    },
+    launcher::{
+        cipher::{Lock, MAX_BODY},
+        client::Launcher,
     },
     rules::{
         filters::{Facts, Filters},
@@ -17,10 +28,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +41,10 @@ pub const TEMPORARY: &str = ".nas-backup-";
 /// Copy chunk size, so a stop is noticed within one chunk.
 const CHUNK: u64 = 64 * 1024 * 1024;
 const MAX_ERRORS: usize = 20;
+/// Extension the engine gives to the files it encrypts.
+pub const SEALED: &str = ".gpg";
+/// Copies handed to the engine at once.
+const SEALED_AT_ONCE: usize = 500;
 
 /// Progress of a run, read by the launcher operation while it runs.
 #[derive(Debug, Default)]
@@ -87,6 +102,194 @@ pub struct Sync<'a> {
     pub trash: Option<&'a Trash>,
     /// Copies the run may remove before it stops.
     pub removable: u64,
+    /// Encryption of the copies, `None` when they stay readable.
+    pub seal: Option<&'a Sealer<'a>>,
+}
+
+/// Encryption of the copies of a run, gathered until they fill one request to the engine.
+pub struct Sealer<'a> {
+    launcher: &'a Launcher,
+    lock: Lock,
+    pending: Mutex<Vec<Pending>>,
+}
+
+/// An original waiting for the engine.
+#[derive(Debug, Clone)]
+struct Pending {
+    folder: String,
+    name: String,
+    source: PathBuf,
+    /// Destination path of a readable copy, used when the original is already encrypted.
+    plain: String,
+    /// Destination path of the encrypted copy.
+    sealed: String,
+    /// Whether a readable copy left by the rule at `plain` goes once the encrypted one is written.
+    replaces_plain: bool,
+    size: i64,
+    modified: i64,
+}
+
+impl<'a> Sealer<'a> {
+    pub fn new(launcher: &'a Launcher, lock: Lock) -> Self {
+        Self {
+            launcher,
+            lock,
+            pending: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn lock(&self) -> &Lock {
+        &self.lock
+    }
+
+    /// Adds a copy and tells whether the group is full.
+    fn add(&self, copy: Pending, destination: &Path) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.push(copy);
+        let bytes: usize = pending
+            .iter()
+            .map(|copy| {
+                copy.source.as_os_str().len()
+                    + destination.join(&copy.sealed).as_os_str().len()
+                    + 32
+            })
+            .sum();
+        pending.len() >= SEALED_AT_ONCE || bytes + 1024 > MAX_BODY
+    }
+
+    fn take(&self) -> Vec<Pending> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *pending)
+    }
+}
+
+/// An original ready for the engine, with both paths as the engine resolves them.
+struct Ready {
+    copy: Pending,
+    source: PathBuf,
+    target: PathBuf,
+    /// The encrypted copy it replaces, set aside under a temporary name, and its own path.
+    previous: Option<(PathBuf, PathBuf)>,
+}
+
+/// A copy written, by the destination path it was recorded with.
+struct Written {
+    ready: Ready,
+    destination: String,
+}
+
+/// Copies ready for the engine, and what kept the others.
+struct Prepared {
+    ready: Vec<Ready>,
+    errors: Vec<String>,
+}
+
+/// Whether a name carries the extension the engine gives, which it compares exactly.
+fn is_sealed(name: &str) -> bool {
+    name.ends_with(SEALED)
+}
+
+/// Destination path of the encrypted copy of a file copied to `plain`.
+fn sealed_of(plain: &str) -> String {
+    if is_sealed(plain) {
+        plain.to_owned()
+    } else {
+        format!("{plain}{SEALED}")
+    }
+}
+
+/// A path with its folder resolved as the engine resolves it.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let folder = fs::canonicalize(path.parent()?).ok()?;
+    Some(folder.join(path.file_name()?))
+}
+
+/// Creates the folder of each encrypted copy, resolves both paths as the engine does, and sets
+/// aside the encrypted copy it replaces, which the engine never overwrites. That copy comes back
+/// if the new one is not written.
+fn prepare(destination: &Path, batch: Vec<Pending>) -> Prepared {
+    let mut prepared = Prepared {
+        ready: Vec::new(),
+        errors: Vec::new(),
+    };
+    for (index, copy) in batch.into_iter().enumerate() {
+        let sealed = destination.join(&copy.sealed);
+        if let Some(folder) = sealed.parent() {
+            if let Err(error) = fs::create_dir_all(folder) {
+                prepared.errors.push(format!(
+                    "{} cannot get its folder: {error}",
+                    sealed.display()
+                ));
+                continue;
+            }
+        }
+        let (Some(source), Some(target)) = (resolved(&copy.source), resolved(&sealed)) else {
+            prepared.errors.push(format!(
+                "{} cannot be encrypted: invalid_path",
+                copy.source.display()
+            ));
+            continue;
+        };
+        let mut previous = None;
+        if fs::symlink_metadata(&sealed).is_ok() {
+            let aside = sealed.with_file_name(format!(
+                "{TEMPORARY}{}-{}-{index}.previous",
+                std::process::id(),
+                nanoseconds(Some(SystemTime::now()))
+            ));
+            if let Err(error) = fs::rename(&sealed, &aside) {
+                prepared
+                    .errors
+                    .push(format!("{} cannot be replaced: {error}", sealed.display()));
+                continue;
+            }
+            previous = Some((aside, sealed));
+        }
+        prepared.ready.push(Ready {
+            copy,
+            source,
+            target,
+            previous,
+        });
+    }
+    prepared
+}
+
+/// Puts back the encrypted copy that a copy not written was meant to replace.
+fn restore(ready: &Ready) -> Option<String> {
+    let (aside, sealed) = ready.previous.as_ref()?;
+    fs::rename(aside, sealed)
+        .err()
+        .map(|error| format!("{} cannot be put back: {error}", sealed.display()))
+}
+
+fn discard(path: &Path, place: &Path, trash: Option<&Trash>) -> io::Result<()> {
+    match trash {
+        Some(trash) => trash.discard_as(path, place),
+        None => fs::remove_file(path),
+    }
+}
+
+/// Moves to the trash the encrypted copy that a new copy replaced, and the readable copy the rule
+/// had left under the plain name.
+fn retire(written: &Written, destination: &Path, trash: Option<&Trash>) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some((aside, sealed)) = &written.ready.previous {
+        if let Err(error) = discard(aside, sealed, trash) {
+            errors.push(format!("{} cannot be replaced: {error}", sealed.display()));
+        }
+    }
+    let copy = &written.ready.copy;
+    let plain = destination.join(&copy.plain);
+    if copy.replaces_plain
+        && written.destination != copy.plain
+        && fs::symlink_metadata(&plain).is_ok()
+    {
+        if let Err(error) = discard(&plain, &plain, trash) {
+            errors.push(format!("{} cannot be removed: {error}", plain.display()));
+        }
+    }
+    errors
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +300,25 @@ enum Plan {
     Adopt(String),
     /// Copied to this destination path.
     Copy(String),
+}
+
+/// A copy as its record keeps it.
+struct Copied<'a> {
+    destination: &'a str,
+    size: i64,
+    modified: i64,
+    sealed_with: Option<&'a str>,
+}
+
+impl<'a> Copied<'a> {
+    fn readable(destination: &'a str, facts: &Facts, modified: i64) -> Self {
+        Self {
+            destination,
+            size: facts.size as i64,
+            modified,
+            sealed_with: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +335,8 @@ struct Record {
     destination: String,
     size: i64,
     modified: i64,
+    /// Key that encrypted the copy, `None` for a readable copy.
+    sealed_with: Option<String>,
 }
 
 /// Lists the files and folders of a folder by name, skipping links, the temporary files of the rule
@@ -169,13 +393,19 @@ fn parent_of(path: &str) -> &str {
 /// First free numbered name beside a taken one, like `report (1).pdf`. A dangling link counts as
 /// taken, so it is never replaced.
 pub fn free_name(folder: &Path, name: &str) -> String {
+    free_name_beside(folder, name, false)
+}
+
+/// Free numbered name that is also free once encrypted, when `sealed`.
+fn free_name_beside(folder: &Path, name: &str, sealed: bool) -> String {
     let (stem, extension) = match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
     };
+    let free = |candidate: &str| fs::symlink_metadata(folder.join(candidate)).is_err();
     (1..)
         .map(|number| format!("{stem} ({number}){extension}"))
-        .find(|candidate| fs::symlink_metadata(folder.join(candidate)).is_err())
+        .find(|candidate| free(candidate) && (!sealed || free(&format!("{candidate}{SEALED}"))))
         .unwrap_or_else(|| name.to_owned())
 }
 
@@ -341,7 +571,7 @@ impl Sync<'_> {
 
     async fn records(&self, parent: &str) -> Result<HashMap<String, Record>, Stop> {
         let rows = sqlx::query(
-            "SELECT name, destination, size, modified FROM rule_files
+            "SELECT name, destination, size, modified, sealed_with FROM rule_files
              WHERE rule_id = ? AND parent = ?",
         )
         .bind(self.rule_id)
@@ -356,18 +586,26 @@ impl Sync<'_> {
                     destination: row.try_get("destination")?,
                     size: row.try_get("size")?,
                     modified: row.try_get("modified")?,
+                    sealed_with: row.try_get("sealed_with")?,
                 },
             );
         }
         Ok(records)
     }
 
-    /// Runs the whole origin, or only the trees and folders affected by a real-time change.
+    /// Runs the whole origin, or only the trees and folders affected by a real-time change. The
+    /// copies still waiting for the engine are encrypted, or removed, whatever the outcome.
     pub async fn run_parts(
         &self,
         in_place: bool,
         changed: Option<Vec<String>>,
     ) -> Result<(), Stop> {
+        let outcome = self.parts(in_place, changed).await;
+        let sealed = self.flush().await;
+        outcome.and(sealed)
+    }
+
+    async fn parts(&self, in_place: bool, changed: Option<Vec<String>>) -> Result<(), Stop> {
         let (trees, folders) = changed
             .and_then(|changed| affected(self.origin, &changed))
             .unwrap_or_else(|| (vec![String::new()], Vec::new()));
@@ -546,34 +784,64 @@ impl Sync<'_> {
         Ok(())
     }
 
-    /// Plans an origin file. It keeps an unchanged copy, adopts an identical file, updates a
-    /// mirror's own copy or resolves a name conflict.
-    fn plan(&self, folder: &str, entry: &Entry, facts: &Facts, record: Option<&Record>) -> Plan {
-        if record.is_some_and(|record| {
-            record.size == facts.size as i64
-                && record.modified == entry.modified
-                && self.destination.join(&record.destination).exists()
-        }) {
-            return Plan::Skip;
+    /// Path written in clear for a recorded copy, the encrypted name without its extension.
+    fn plain_of<'r>(&self, destination: &'r str, name: &str) -> &'r str {
+        if self.seal.is_none() || is_sealed(name) {
+            return destination;
         }
+        destination.strip_suffix(SEALED).unwrap_or(destination)
+    }
+
+    /// Whether a destination path is taken, in clear or, for an encrypting rule, encrypted.
+    fn taken(&self, relative: &str) -> bool {
+        self.destination.join(relative).exists()
+            || (self.seal.is_some()
+                && self
+                    .destination
+                    .join(format!("{relative}{SEALED}"))
+                    .exists())
+    }
+
+    /// Plans an origin file. It keeps an unchanged copy, adopts an identical file, updates a
+    /// mirror's own copy or resolves a name conflict. An encrypting rule never adopts, since an
+    /// encrypted file cannot be compared with its original, and writes again in place the copies
+    /// it made in clear or with another key.
+    fn plan(&self, folder: &str, entry: &Entry, facts: &Facts, record: Option<&Record>) -> Plan {
         let name = self.rename.map_or_else(
             || entry.name.clone(),
             |rename| rename::renamed(&entry.name, rename),
         );
+        let unchanged = record.filter(|record| {
+            record.size == facts.size as i64
+                && record.modified == entry.modified
+                && self.destination.join(&record.destination).exists()
+        });
+        if let Some(record) = unchanged {
+            let lock = self.seal.map(|seal| seal.lock.id());
+            if lock.is_none() || record.sealed_with.as_deref() == lock {
+                return Plan::Skip;
+            }
+            return Plan::Copy(self.plain_of(&record.destination, &name).to_owned());
+        }
         let wanted = join(folder, &name);
         // A copy made before a crash or by hand, with the same size and time, is adopted.
-        if record.is_none() && same_file(&self.destination.join(&wanted), facts, entry.modified) {
+        if self.seal.is_none()
+            && record.is_none()
+            && same_file(&self.destination.join(&wanted), facts, entry.modified)
+        {
             return Plan::Adopt(wanted);
         }
         // A mirror updates its own copy in place, other conflicts follow the rule.
         match record {
-            Some(record) if self.mirror => Plan::Copy(record.destination.clone()),
-            _ if self.destination.join(&wanted).exists() => match self.resolution {
+            Some(record) if self.mirror => {
+                Plan::Copy(self.plain_of(&record.destination, &name).to_owned())
+            }
+            _ if self.taken(&wanted) => match self.resolution {
                 DuplicateResolution::Overwrite => Plan::Copy(wanted),
                 DuplicateResolution::Ignore => Plan::Skip,
                 DuplicateResolution::Copy => Plan::Copy(join(
                     folder,
-                    &free_name(&self.destination.join(folder), &name),
+                    &free_name_beside(&self.destination.join(folder), &name, self.seal.is_some()),
                 )),
             },
             _ => Plan::Copy(wanted),
@@ -581,27 +849,21 @@ impl Sync<'_> {
     }
 
     /// Records a copy at once, so a crash right after loses nothing.
-    async fn note(
-        &self,
-        folder: &str,
-        name: &str,
-        destination: &str,
-        size: i64,
-        modified: i64,
-    ) -> Result<(), Stop> {
+    async fn note(&self, folder: &str, name: &str, copy: Copied<'_>) -> Result<(), Stop> {
         sqlx::query(
-            "INSERT INTO rule_files (rule_id, parent, name, destination, size, modified)
-             VALUES (?, ?, ?, ?, ?, ?)
+            "INSERT INTO rule_files (rule_id, parent, name, destination, size, modified, sealed_with)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (rule_id, parent, name) DO UPDATE SET
                 destination = excluded.destination, size = excluded.size,
-                modified = excluded.modified",
+                modified = excluded.modified, sealed_with = excluded.sealed_with",
         )
         .bind(self.rule_id)
         .bind(folder)
         .bind(name)
-        .bind(destination)
-        .bind(size)
-        .bind(modified)
+        .bind(copy.destination)
+        .bind(copy.size)
+        .bind(copy.modified)
+        .bind(copy.sealed_with)
         .execute(self.db)
         .await?;
         Ok(())
@@ -621,25 +883,35 @@ impl Sync<'_> {
             if !self.filters.admits(&entry.name, &facts) {
                 continue;
             }
-            let relative = match self.plan(folder, entry, &facts, records.get(&entry.name)) {
+            let record = records.get(&entry.name);
+            let relative = match self.plan(folder, entry, &facts, record) {
                 Plan::Skip => continue,
                 Plan::Adopt(relative) => {
-                    self.note(
-                        folder,
-                        &entry.name,
-                        &relative,
-                        facts.size as i64,
-                        entry.modified,
-                    )
-                    .await?;
+                    let copy = Copied::readable(&relative, &facts, entry.modified);
+                    self.note(folder, &entry.name, copy).await?;
                     continue;
                 }
                 Plan::Copy(relative) => relative,
             };
-            let (source, target) = (
-                self.origin.join(join(folder, &entry.name)),
-                self.destination.join(&relative),
-            );
+            let source = self.origin.join(join(folder, &entry.name));
+            if let Some(seal) = self.seal {
+                let sealed = sealed_of(&relative);
+                let copy = Pending {
+                    folder: folder.to_owned(),
+                    name: entry.name.clone(),
+                    source,
+                    replaces_plain: record.is_some_and(|record| record.destination == relative),
+                    plain: relative,
+                    sealed,
+                    size: facts.size as i64,
+                    modified: entry.modified,
+                };
+                if seal.add(copy, self.destination) {
+                    self.flush().await?;
+                }
+                continue;
+            }
+            let target = self.destination.join(&relative);
             let (verify, cancel, trash) =
                 (self.verify, Arc::clone(self.cancel), self.trash.cloned());
             match blocking(move || copy_file(&source, &target, verify, &cancel, trash.as_ref()))
@@ -647,14 +919,8 @@ impl Sync<'_> {
             {
                 Ok(()) => {
                     self.progress.copied.fetch_add(1, Ordering::Relaxed);
-                    self.note(
-                        folder,
-                        &entry.name,
-                        &relative,
-                        facts.size as i64,
-                        entry.modified,
-                    )
-                    .await?;
+                    let copy = Copied::readable(&relative, &facts, entry.modified);
+                    self.note(folder, &entry.name, copy).await?;
                 }
                 Err(Stop::Interrupted) => break,
                 Err(Stop::Failed(error)) => self.progress.fail(error),
@@ -666,6 +932,122 @@ impl Sync<'_> {
         if self.mirror {
             self.remove_missing(folder, entries, &records).await?;
         }
+        Ok(())
+    }
+
+    /// Hands the waiting originals to the engine and records the copies it wrote. An original the
+    /// engine finds already encrypted is copied as it is. A copy not written leaves the previous
+    /// one in place.
+    async fn flush(&self) -> Result<(), Stop> {
+        let Some(seal) = self.seal else {
+            return Ok(());
+        };
+        let batch = seal.take();
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let destination = self.destination.to_path_buf();
+        let prepared = blocking(move || prepare(&destination, batch)).await?;
+        prepared
+            .errors
+            .into_iter()
+            .for_each(|error| self.progress.fail(error));
+        if prepared.ready.is_empty() {
+            return Ok(());
+        }
+        if self.interrupted() {
+            return self.settle(Vec::new(), prepared.ready).await;
+        }
+        let copies: Vec<(PathBuf, PathBuf)> = prepared
+            .ready
+            .iter()
+            .map(|ready| (ready.source.clone(), ready.target.clone()))
+            .collect();
+        let report = match seal.launcher.copy(&copies, &seal.lock, self.cancel).await {
+            Ok(report) => report,
+            Err(reason) => {
+                self.settle(Vec::new(), prepared.ready).await?;
+                return Err(Stop::Failed(format!(
+                    "the copies were not encrypted: {reason}"
+                )));
+            }
+        };
+        let (mut written, mut missed) = (Vec::new(), Vec::new());
+        for ready in prepared.ready {
+            let failure = report
+                .failures
+                .iter()
+                .find(|failure| failure.path == ready.source);
+            if report.written.contains(&ready.target) {
+                let destination = ready.copy.sealed.clone();
+                written.push(Written { ready, destination });
+            } else if let Some(failure) = failure {
+                self.progress.fail(format!(
+                    "{} cannot be encrypted: {}",
+                    ready.copy.source.display(),
+                    failure.error
+                ));
+                missed.push(ready);
+            } else if report.state == "done" {
+                match self.copy_as_it_is(&ready.copy).await? {
+                    Ok(()) => {
+                        let destination = ready.copy.plain.clone();
+                        written.push(Written { ready, destination });
+                    }
+                    Err(error) => {
+                        self.progress.fail(error);
+                        missed.push(ready);
+                    }
+                }
+            } else {
+                missed.push(ready);
+            }
+        }
+        for copy in &written {
+            self.progress.copied.fetch_add(1, Ordering::Relaxed);
+            let pending = &copy.ready.copy;
+            let copied = Copied {
+                destination: &copy.destination,
+                size: pending.size,
+                modified: pending.modified,
+                sealed_with: Some(seal.lock.id()),
+            };
+            self.note(&pending.folder, &pending.name, copied).await?;
+        }
+        self.settle(written, missed).await
+    }
+
+    /// Copies an original the engine found already encrypted under its plain name.
+    async fn copy_as_it_is(&self, copy: &Pending) -> Result<Result<(), String>, Stop> {
+        let (source, target) = (copy.source.clone(), self.destination.join(&copy.plain));
+        let (verify, cancel, trash) = (self.verify, Arc::clone(self.cancel), self.trash.cloned());
+        let copied =
+            blocking(move || copy_file(&source, &target, verify, &cancel, trash.as_ref())).await?;
+        Ok(match copied {
+            Ok(()) => Ok(()),
+            Err(Stop::Interrupted) => Err(format!(
+                "{} was not copied before the stop",
+                copy.source.display()
+            )),
+            Err(Stop::Failed(error)) => Err(error),
+        })
+    }
+
+    /// Retires the copies the written ones replaced, and puts back those that copies not written
+    /// were meant to replace.
+    async fn settle(&self, written: Vec<Written>, missed: Vec<Ready>) -> Result<(), Stop> {
+        let (destination, trash) = (self.destination.to_path_buf(), self.trash.cloned());
+        let errors = blocking(move || {
+            let retired = written
+                .iter()
+                .flat_map(|copy| retire(copy, &destination, trash.as_ref()));
+            let restored = missed.iter().filter_map(restore);
+            retired.chain(restored).collect::<Vec<_>>()
+        })
+        .await?;
+        errors
+            .into_iter()
+            .for_each(|error| self.progress.fail(error));
         Ok(())
     }
 

@@ -20,6 +20,7 @@ vi.mock('@/services/backupRules', async (importOriginal) => ({
     saved.push(rule);
     return rule;
   }),
+  readEncryptionReady: vi.fn(async () => true),
 }));
 
 vi.mock('@/services/nasShell', async (importOriginal) => ({
@@ -302,28 +303,34 @@ it('saves a real-time rule without a schedule, with its destination options', as
   });
 });
 
-it('edits a saved rule: its choices filled in, its id kept, encryption left out', async () => {
+const savedRule = (changes: Partial<BackupRule>): BackupRule => ({
+  id: 'kept',
+  type: 'rtl',
+  name: 'Photos',
+  enabled: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  folders: { origin: '/Photos', destination: '/Backup/photos', cloud: null },
+  sameDestination: false,
+  syncMode: 'copy',
+  schedule: null,
+  filters: [],
+  operations: [],
+  operationConfigurations: { batchRename: null, archive: null, encrypt: null },
+  duplicateResolution: 'ignore',
+  verifyArchivedFiles: true,
+  ...changes,
+});
+
+it('edits a saved rule with its choices filled in and its id kept', async () => {
   setLocale('en');
-  const initial: BackupRule = {
-    id: 'kept',
-    type: 'rtl',
-    name: 'Photos',
-    enabled: false,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    folders: { origin: '/Photos', destination: '/Backup/photos', cloud: null },
-    sameDestination: false,
-    syncMode: 'copy',
-    schedule: null,
-    filters: [],
-    operations: ['archive', 'encrypt'],
+  const initial = savedRule({
+    operations: ['archive'],
     operationConfigurations: {
       batchRename: null,
       archive: { archiveName: 'daily', password: '', encryptFileInfo: true, verifyArchive: false },
-      encrypt: { mode: 'encrypt', output: 'single', password: '' },
+      encrypt: null,
     },
-    duplicateResolution: 'ignore',
-    verifyArchivedFiles: true,
-  };
+  });
   const wrapper = mount(CommonRuleView, { props: { section: 'rtl', initial } });
   const footerButton = (label: string) =>
     wrapper.findAll('footer button').find((button) => button.text() === label)!;
@@ -348,6 +355,37 @@ it('edits a saved rule: its choices filled in, its id kept, encryption left out'
     operations: ['archive'],
     operationConfigurations: { encrypt: null, archive: { password: '' } },
     syncMode: 'copy',
+  });
+});
+
+it('keeps the key of a saved encrypting rule without asking for its password again', async () => {
+  setLocale('en');
+  const initial = savedRule({
+    operations: ['encrypt'],
+    operationConfigurations: {
+      batchRename: null,
+      archive: null,
+      encrypt: { lock: 'rule', key: 'bkept-1', password: '' },
+    },
+  });
+  const wrapper = mount(CommonRuleView, { props: { section: 'rtl', initial } });
+  const footerButton = (label: string) =>
+    wrapper.findAll('footer button').find((button) => button.text() === label)!;
+
+  await footerButton('Next').trigger('click');
+  await footerButton('Next').trigger('click');
+  await flushPromises();
+  expect(wrapper.get('[data-testid="operation_archive"]').attributes('disabled')).toBeDefined();
+  await wrapper.get('[data-testid="operation_encrypt"]').trigger('click');
+  expect(wrapper.text()).toContain(messages.en.operationModals.encryptKeySet);
+  expect(wrapper.find('#encrypt-password').exists()).toBe(false);
+  await wrapper.get('form').trigger('submit');
+  await footerButton('Next').trigger('click');
+  await footerButton('Save').trigger('click');
+
+  expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
+    operations: ['encrypt'],
+    operationConfigurations: { encrypt: { lock: 'rule', key: 'bkept-1', password: '' } },
   });
 });
 

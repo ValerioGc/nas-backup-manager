@@ -19,6 +19,7 @@
   "provides": [],
   "permissions": {
     "paths": ["/srv/storage"],
-    "packages": ["7zip"]
+    "packages": ["7zip"],
+    "cipher": true
   }
 }

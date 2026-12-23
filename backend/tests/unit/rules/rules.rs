@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{state, state_with, Scratch};
+use crate::test_support::{fake_engine, state, state_with, Engine, Scratch, RULE_PASSWORD};
 
 fn daily_at(time: &str) -> Option<RuleSchedule> {
     Some(RuleSchedule {
@@ -313,14 +313,14 @@ async fn switches_and_removes_a_rule() {
     }
 
     assert_eq!(
-        delete_rule(State(state.clone()), UrlPath("switched".to_owned()))
+        delete_rule(State(state.clone()), UrlPath("switched".to_owned()), None)
             .await
             .expect("removed"),
         StatusCode::NO_CONTENT
     );
     assert!(listed(&state).await.is_empty());
     for missing in [
-        delete_rule(State(state.clone()), UrlPath("switched".to_owned()))
+        delete_rule(State(state.clone()), UrlPath("switched".to_owned()), None)
             .await
             .expect_err("gone"),
         switch_rule(
@@ -383,7 +383,7 @@ async fn a_running_rule_is_neither_edited_nor_removed_until_it_stops() {
         update_rule(State(state.clone()), UrlPath("busy".to_owned()), Json(rule))
             .await
             .expect_err("busy"),
-        delete_rule(State(state.clone()), UrlPath("busy".to_owned()))
+        delete_rule(State(state.clone()), UrlPath("busy".to_owned()), None)
             .await
             .expect_err("busy"),
     ] {
@@ -478,21 +478,34 @@ fn keeps_operations_and_their_options_together() {
         ..options_alone.clone()
     };
     assert!(validate_rule(&twice).is_err());
-    let encrypted = BackupRule {
+    let encrypted = |lock: &str, key: Option<&str>| BackupRule {
         operations: vec![FileOperation::Encrypt],
         operation_configurations: FileOperationConfigurations {
             encrypt: Some(CryptConfiguration {
-                mode: "encrypt".to_owned(),
-                output: "single".to_owned(),
-                password: "x".to_owned(),
+                lock: lock.to_owned(),
+                key: key.map(str::to_owned),
+                password: String::new(),
+                forget: String::new(),
             }),
             ..FileOperationConfigurations::default()
         },
         ..scheduled_rule("rule")
     };
+    assert!(validate_rule(&encrypted("default", None)).is_ok());
+    assert!(validate_rule(&encrypted("rule", Some("brule19a2b3c"))).is_ok());
+    assert!(validate_rule(&encrypted("other", None)).is_err());
+    assert!(validate_rule(&encrypted("rule", Some("Not-Valid"))).is_err());
+    let with_archive = BackupRule {
+        operations: vec![FileOperation::Encrypt, FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(archive()),
+            ..encrypted("default", None).operation_configurations
+        },
+        ..scheduled_rule("rule")
+    };
     assert_eq!(
-        validate_rule(&encrypted).expect_err("not yet").message,
-        "Encryption is not available yet."
+        validate_rule(&with_archive).expect_err("archive").message,
+        "Encryption works on copies, without an archive and outside the origin."
     );
     for (name, separator, text) in [("a", "+", "x"), ("a", "_", "a/b"), ("", "_", "x")] {
         assert!(validate_rule(&BackupRule {
@@ -685,4 +698,315 @@ fn validates_identity_and_type() {
         Some(DuplicateResolution::Ignore)
     );
     assert_eq!(DuplicateResolution::parse("x"), None);
+}
+
+fn encrypting(id: &str, lock: &str, password: &str) -> BackupRule {
+    BackupRule {
+        operations: vec![FileOperation::Encrypt],
+        operation_configurations: FileOperationConfigurations {
+            encrypt: Some(CryptConfiguration {
+                lock: lock.to_owned(),
+                key: Some("chosen-by-the-page".to_owned()),
+                password: password.to_owned(),
+                forget: String::new(),
+            }),
+            ..FileOperationConfigurations::default()
+        },
+        ..scheduled_rule(id)
+    }
+}
+
+#[tokio::test]
+async fn an_encrypting_rule_gets_its_key_and_never_keeps_its_password() {
+    let disks = Scratch::new("rules-cipher");
+    let socket = disks.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+
+    let (_, Json(answer)) = create_rule(
+        State(state.clone()),
+        Json(encrypting("Sealed", "rule", "a long enough password")),
+    )
+    .await
+    .expect("saved");
+    let key = answer
+        .operation_configurations
+        .encrypt
+        .and_then(|encrypt| encrypt.key)
+        .expect("a key");
+    assert!(key.starts_with("bsealed"), "{key}");
+    assert!(cipher::valid_key(&key));
+    let operation_data: String = sqlx::query_scalar("SELECT operation_data FROM backup_rules")
+        .fetch_one(&state.database)
+        .await
+        .expect("row");
+    assert!(!operation_data.contains("a long enough password"));
+    assert!(operation_data.contains(&key));
+    {
+        let seen = seen.lock().expect("seen");
+        let created: Vec<&String> = seen
+            .iter()
+            .filter(|request| request.starts_with("PUT /api/cipher/rules/"))
+            .collect();
+        assert_eq!(created.len(), 1);
+        assert!(created[0].contains(&key));
+    }
+
+    let Json(updated) = update_rule(
+        State(state.clone()),
+        UrlPath("Sealed".to_owned()),
+        Json(encrypting("Sealed", "rule", "")),
+    )
+    .await
+    .expect("updated");
+    assert_eq!(
+        updated
+            .operation_configurations
+            .encrypt
+            .and_then(|encrypt| encrypt.key),
+        Some(key)
+    );
+    let keys = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|request| request.starts_with("PUT /api/cipher/rules/"))
+        .count();
+    assert_eq!(keys, 1, "the key of a saved rule stays");
+
+    let (_, Json(default)) = create_rule(
+        State(state.clone()),
+        Json(encrypting("default", "default", "ignored password")),
+    )
+    .await
+    .expect("default");
+    assert_eq!(
+        default.operation_configurations.encrypt,
+        Some(CryptConfiguration {
+            lock: "default".to_owned(),
+            key: None,
+            password: String::new(),
+            forget: String::new(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn refuses_an_encrypting_rule_without_a_usable_password_or_engine() {
+    let disks = Scratch::new("rules-cipher-refused");
+    let socket = disks.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+    let refused = |rule| create_rule(State(state.clone()), Json(rule));
+
+    let missing = refused(encrypting("missing", "rule", ""))
+        .await
+        .expect_err("missing");
+    assert_eq!(
+        missing.message,
+        "The password of the encryption is required."
+    );
+    let weak = refused(encrypting("weak", "rule", "short"))
+        .await
+        .expect_err("weak");
+    assert_eq!(
+        weak.message,
+        "The password of the encryption needs at least 14 characters."
+    );
+    let offline = state_with(disks.path(), None).await;
+    let down = create_rule(
+        State(offline),
+        Json(encrypting("down", "rule", "a long enough password")),
+    )
+    .await
+    .expect_err("down");
+    assert_eq!(down.status, StatusCode::CONFLICT);
+    assert_eq!(down.message, "The encryption engine is not active.");
+    assert!(listed(&state).await.is_empty());
+}
+
+/// Requests about rule keys the fake engine received.
+fn key_requests(seen: &std::sync::Mutex<Vec<String>>, method: &str) -> Vec<String> {
+    seen.lock()
+        .expect("seen")
+        .iter()
+        .filter(|request| request.starts_with(&format!("{method} /api/cipher/rules/")))
+        .cloned()
+        .collect()
+}
+
+async fn rule_with_key(state: &AppState, id: &str) -> String {
+    let (_, Json(saved)) = create_rule(
+        State(state.clone()),
+        Json(encrypting(id, "rule", "a long enough password")),
+    )
+    .await
+    .expect("saved");
+    saved
+        .operation_configurations
+        .encrypt
+        .and_then(|encrypt| encrypt.key)
+        .expect("a key")
+}
+
+#[tokio::test]
+async fn moving_to_the_default_password_removes_the_key_only_with_its_password() {
+    let disks = Scratch::new("rules-cipher-forget");
+    let socket = disks.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+    let key = rule_with_key(&state, "Moving").await;
+    let moved = |forget: &str| {
+        let mut rule = encrypting("Moving", "default", "");
+        if let Some(encrypt) = rule.operation_configurations.encrypt.as_mut() {
+            encrypt.forget = forget.to_owned();
+        }
+        update_rule(
+            State(state.clone()),
+            UrlPath("Moving".to_owned()),
+            Json(rule),
+        )
+    };
+
+    let wrong = moved("wrong password").await.expect_err("wrong");
+    assert_eq!(wrong.message, "The password of the encryption is wrong.");
+    let stored = load(&state.database, &state.secret_cipher, "Moving")
+        .await
+        .expect("loaded")
+        .expect("rule");
+    assert_eq!(rule_key(&stored.rule), Some(key.as_str()));
+
+    let Json(saved) = moved(RULE_PASSWORD).await.expect("moved");
+    let encrypt = saved.operation_configurations.encrypt.expect("encrypt");
+    assert_eq!((encrypt.lock.as_str(), encrypt.key), ("default", None));
+    let removed = key_requests(&seen, "DELETE");
+    assert_eq!(removed.len(), 2);
+    assert!(removed[1].contains(&key));
+
+    let kept = rule_with_key(&state, "Keeping").await;
+    let Json(moved) = update_rule(
+        State(state.clone()),
+        UrlPath("Keeping".to_owned()),
+        Json(encrypting("Keeping", "default", "")),
+    )
+    .await
+    .expect("moved without removing");
+    assert_eq!(rule_key(&moved), None);
+    assert!(!key_requests(&seen, "DELETE")
+        .iter()
+        .any(|request| request.contains(&kept)));
+}
+
+#[tokio::test]
+async fn deleting_a_rule_removes_its_key_when_its_password_comes_along() {
+    let disks = Scratch::new("rules-cipher-delete");
+    let socket = disks.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+    let key = rule_with_key(&state, "Deleted").await;
+    let deletion = |password: &str| {
+        Some(Json(Deletion {
+            key_password: password.to_owned(),
+        }))
+    };
+
+    let wrong = delete_rule(
+        State(state.clone()),
+        UrlPath("Deleted".to_owned()),
+        deletion("wrong password"),
+    )
+    .await
+    .expect_err("wrong");
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    assert_eq!(listed(&state).await.len(), 1);
+
+    assert_eq!(
+        delete_rule(
+            State(state.clone()),
+            UrlPath("Deleted".to_owned()),
+            deletion(RULE_PASSWORD),
+        )
+        .await
+        .expect("deleted"),
+        StatusCode::NO_CONTENT
+    );
+    assert!(listed(&state).await.is_empty());
+    assert!(key_requests(&seen, "DELETE")[1].contains(&key));
+
+    let missing = delete_rule(
+        State(state.clone()),
+        UrlPath("Deleted".to_owned()),
+        deletion(RULE_PASSWORD),
+    )
+    .await
+    .expect_err("missing");
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn changes_the_password_of_the_key_of_a_rule() {
+    let disks = Scratch::new("rules-cipher-password");
+    let socket = disks.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+    let key = rule_with_key(&state, "Changed").await;
+    let change = |id: &str, current: &str, new: &str| {
+        change_key_password(
+            State(state.clone()),
+            UrlPath(id.to_owned()),
+            Json(PasswordChange {
+                current: current.to_owned(),
+                new: new.to_owned(),
+            }),
+        )
+    };
+
+    assert_eq!(
+        change("Changed", RULE_PASSWORD, "a long new password")
+            .await
+            .expect("changed"),
+        StatusCode::NO_CONTENT
+    );
+    assert!(key_requests(&seen, "POST")[0]
+        .starts_with(&format!("POST /api/cipher/rules/{key}/password ")));
+    let weak = change("Changed", RULE_PASSWORD, "short")
+        .await
+        .expect_err("weak");
+    assert_eq!(
+        weak.message,
+        "The password of the encryption needs at least 14 characters."
+    );
+    let wrong = change("Changed", "wrong password", "a long new password")
+        .await
+        .expect_err("wrong");
+    assert_eq!(wrong.message, "The password of the encryption is wrong.");
+    let missing = change("Missing", RULE_PASSWORD, "a long new password")
+        .await
+        .expect_err("missing");
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let (created, _) = create_rule(
+        State(state.clone()),
+        Json(encrypting("Default", "default", "")),
+    )
+    .await
+    .expect("default");
+    assert_eq!(created, StatusCode::CREATED);
+    let keyless = change("Default", RULE_PASSWORD, "a long new password")
+        .await
+        .expect_err("keyless");
+    assert_eq!(keyless.message, "The rule has no password of its own.");
+}
+
+#[test]
+fn names_the_refusals_of_the_engine_about_keys() {
+    assert_eq!(key_refusal("key_not_found").status, StatusCode::CONFLICT);
+    assert_eq!(
+        key_refusal("unavailable").message,
+        "The encryption engine is not active."
+    );
+    assert_eq!(
+        key_refusal("busy").message,
+        "The encryption engine refused the key (busy)."
+    );
 }

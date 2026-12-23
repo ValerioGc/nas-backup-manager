@@ -40,6 +40,23 @@ fn a_removed_copy_goes_to_the_trash_of_its_disk_keeping_every_version() {
 }
 
 #[test]
+fn a_file_set_aside_goes_to_the_trash_under_its_own_name() {
+    let disk = scratch("aside");
+    let trash = Trash::new(disk.clone());
+    let aside = disk.join("Backup/2026/.nas-backup-1.previous");
+    fs::write(&aside, "old").unwrap();
+    trash
+        .discard_as(&aside, &disk.join("Backup/2026/a.txt.gpg"))
+        .unwrap();
+    assert!(!aside.exists());
+    assert_eq!(
+        fs::read_to_string(disk.join(".nas-trash/Backup/2026/a.txt.gpg")).unwrap(),
+        "old"
+    );
+    fs::remove_dir_all(&disk).unwrap();
+}
+
+#[test]
 fn with_the_trash_off_a_copy_is_removed_and_nothing_leaves_the_disk() {
     let disk = scratch("off");
     let trash = Trash::new(disk.clone());

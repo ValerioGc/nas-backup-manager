@@ -303,7 +303,31 @@ it('runs, stops, switches and removes a rule from its row', async () => {
   await wrapper.get('[data-testid="rule_delete_photos"]').trigger('click');
   await wrapper.get('.nas_confirm_dialog button.app_button--primary').trigger('click');
   await flushPromises();
-  expect(deleteBackupRule).toHaveBeenCalledWith('photos');
+  expect(deleteBackupRule).toHaveBeenCalledWith('photos', '');
+});
+
+it('removes the key of a rule with its password when the rule is deleted', async () => {
+  vi.mocked(fetchBackupRules).mockResolvedValue([
+    listed({
+      operations: ['encrypt'],
+      operationConfigurations: {
+        batchRename: null,
+        archive: null,
+        encrypt: { lock: 'rule', key: 'bphotos-1' },
+      },
+    }),
+  ]);
+  wrapper = mount(App);
+  await flushPromises();
+
+  await wrapper.get('[data-testid="rule_delete_photos"]').trigger('click');
+  expect(wrapper.find('.nas_confirm_dialog').exists()).toBe(false);
+  expect(wrapper.text()).toContain('The rule Photos will be deleted');
+  await wrapper.get('[data-testid="rule_delete_key"]').setValue(true);
+  await wrapper.get('#rule-delete-key-password').setValue('the rule password');
+  await wrapper.get('form').trigger('submit');
+  await flushPromises();
+  expect(deleteBackupRule).toHaveBeenCalledWith('photos', 'the rule password');
 });
 
 it('says why an action on a rule failed', async () => {

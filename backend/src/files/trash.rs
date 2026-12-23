@@ -26,7 +26,13 @@ impl Trash {
 
     /// Moves a file to the disk trash, or deletes it while the trash is off.
     pub fn discard(&self, file: &Path) -> io::Result<()> {
-        let relative = file
+        self.discard_as(file, file)
+    }
+
+    /// Moves a file to the disk trash at the place of `place`, the path it had before it was set
+    /// aside under a temporary name, or deletes it while the trash is off.
+    pub fn discard_as(&self, file: &Path, place: &Path) -> io::Result<()> {
+        let relative = place
             .strip_prefix(&self.disk)
             .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "the file is not on the disk"))?;
         if relative.as_os_str().is_empty()

@@ -184,11 +184,9 @@ function isFileOperationConfigurations(value: unknown): value is FileOperationCo
         typeof archive.verifyArchive === 'boolean')) &&
     (encrypt === null ||
       (isRecord(encrypt) &&
-        (encrypt.mode === 'encrypt' || encrypt.mode === 'decrypt') &&
-        (encrypt.output === 'single' ||
-          encrypt.output === 'folder' ||
-          encrypt.output === 'singlefile') &&
-        typeof encrypt.password === 'string'))
+        (encrypt.lock === 'default' || encrypt.lock === 'rule') &&
+        (encrypt.key === null || typeof encrypt.key === 'string') &&
+        (encrypt.password === undefined || typeof encrypt.password === 'string')))
   );
 }
 
@@ -339,8 +337,20 @@ export async function saveBackupRule(rule: BackupRule, existing = false): Promis
 const ruleAddress = (id: string, action = '') =>
   `${endpoint}/${encodeURIComponent(id)}` + (action ? '/' + action : '');
 
-export async function deleteBackupRule(id: string): Promise<void> {
-  await send(ruleAddress(id), { method: 'DELETE' });
+/** Deletes a rule, and its own encryption key too when the password of that key comes along. */
+export async function deleteBackupRule(id: string, keyPassword = ''): Promise<void> {
+  await send(ruleAddress(id), keyPassword ? json('DELETE', { keyPassword }) : { method: 'DELETE' });
+}
+
+/** Changes the password of the encryption key of a rule. */
+export async function changeRulePassword(id: string, current: string, next: string): Promise<void> {
+  await send(ruleAddress(id, 'encryption/password'), json('POST', { current, new: next }));
+}
+
+/** Whether a rule encrypts its copies with a key of its own. */
+export function hasOwnKey(rule: BackupRule): boolean {
+  const encrypt = rule.operationConfigurations.encrypt;
+  return encrypt?.lock === 'rule' && encrypt.key !== null;
 }
 
 export async function switchBackupRule(id: string, enabled: boolean): Promise<void> {
@@ -353,4 +363,14 @@ export async function runBackupRule(id: string): Promise<void> {
 
 export async function stopBackupRule(id: string): Promise<void> {
   await send(ruleAddress(id, 'stop'), { method: 'POST' });
+}
+
+/** Whether rules can encrypt their copies, false when the backend cannot tell. */
+export async function readEncryptionReady(): Promise<boolean> {
+  try {
+    const payload = await send('api/encryption');
+    return isRecord(payload) && payload.ready === true;
+  } catch {
+    return false;
+  }
 }

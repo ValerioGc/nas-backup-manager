@@ -237,3 +237,9 @@ async fn names_the_disks_it_reaches_and_none_without_a_registry() {
     let Json(names) = volumes(State(state)).await;
     assert!(names.is_empty());
 }
+
+#[tokio::test]
+async fn tells_whether_rules_can_encrypt() {
+    let Json(answer) = encryption(State(crate::test_support::state().await)).await;
+    assert_eq!(answer, json!({ "ready": false }));
+}

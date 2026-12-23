@@ -5,10 +5,10 @@ use crate::{
     files::{
         archive::{self, Archive},
         storage::{self, Storage},
-        sync::{Progress, Stop, Sync},
+        sync::{Progress, Sealer, Stop, Sync, TEMPORARY},
         trash::Trash,
     },
-    launcher::client::Launcher,
+    launcher::{cipher::Lock, client::Launcher},
     rules::{
         self,
         filters::{self, Clock},
@@ -363,9 +363,7 @@ impl Runner {
         progress: &Progress,
     ) -> Result<(), Stop> {
         let rule = &stored.rule;
-        if rule.operations.contains(&FileOperation::Encrypt) {
-            return Err(Stop::Failed("encryption is not available yet".to_owned()));
-        }
+        let lock = self.encryption(rule).await?;
         let storage = self.storage().map_err(Stop::Failed)?;
         let origin_path = rule
             .folders
@@ -447,6 +445,7 @@ impl Runner {
         } else {
             removable(self.copies(&rule.id).await?)
         };
+        let sealer = lock.map(|lock| Sealer::new(&self.launcher, lock));
         let sync = Sync {
             db: &self.database,
             rule_id: &rule.id,
@@ -461,8 +460,65 @@ impl Runner {
             progress,
             trash: trash.as_ref(),
             removable,
+            seal: sealer.as_ref(),
         };
-        sync.run_parts(rule.same_destination, changed).await
+        let outcome = sync.run_parts(rule.same_destination, changed).await;
+        if let (Ok(()), Some(sealer)) = (&outcome, &sealer) {
+            if let Err(reason) = self.keep_key_file(sealer.lock(), &destination.path).await {
+                progress.fail(format!(
+                    "the key file was not copied beside the backup: {reason}"
+                ));
+            }
+        }
+        outcome
+    }
+
+    /// Who opens the copies of an encrypting rule. Nothing is copied while the engine is not
+    /// active, so no readable copy is written.
+    async fn encryption(&self, rule: &rules::BackupRule) -> Result<Option<Lock>, Stop> {
+        if !rule.operations.contains(&FileOperation::Encrypt) {
+            return Ok(None);
+        }
+        let lock = rule
+            .operation_configurations
+            .encrypt
+            .as_ref()
+            .and_then(rules::CryptConfiguration::lock)
+            .ok_or_else(|| Stop::Failed("the rule has no encryption key yet".to_owned()))?;
+        self.launcher
+            .cipher_ready()
+            .await
+            .map_err(|reason| Stop::Failed(format!("{reason}, so nothing was copied")))?;
+        Ok(Some(lock))
+    }
+
+    /// Writes the key file of the rule at the top of the destination when it changed, so the
+    /// copies open with the password even without the NAS. The key file of another key stays for
+    /// the copies it still opens.
+    async fn keep_key_file(
+        &self,
+        lock: &Lock,
+        destination: &std::path::Path,
+    ) -> Result<(), String> {
+        let content = self.launcher.key_file(lock).await?;
+        let name = lock.key_file_name();
+        let (target, temporary) = (
+            destination.join(&name),
+            destination.join(format!("{TEMPORARY}{name}")),
+        );
+        tokio::task::spawn_blocking(move || {
+            if std::fs::read_to_string(&target).is_ok_and(|current| current == content) {
+                return Ok(());
+            }
+            std::fs::write(&temporary, content)
+                .and_then(|()| std::fs::rename(&temporary, &target))
+                .map_err(|error| {
+                    let _ = std::fs::remove_file(&temporary);
+                    error.to_string()
+                })
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     async fn copies(&self, rule: &str) -> Result<i64, sqlx::Error> {

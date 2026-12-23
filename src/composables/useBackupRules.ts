@@ -67,7 +67,8 @@ export function useBackupRules() {
   const runOrStop = (rule: ListedRule) => act(rule, rule.running ? stopBackupRule : runBackupRule);
   const setEnabled = (rule: ListedRule, enabled: boolean) =>
     act(rule, (id) => switchBackupRule(id, enabled));
-  const remove = (rule: ListedRule) => act(rule, deleteBackupRule);
+  const remove = (rule: ListedRule, keyPassword = '') =>
+    act(rule, (id) => deleteBackupRule(id, keyPassword));
 
   const anyRunning = computed(() =>
     Object.values(bySection).some((rules) => rules.some((rule) => rule.running)),

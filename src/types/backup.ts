@@ -40,8 +40,6 @@ export type RuleSchedule = {
 
 export type DuplicateResolution = 'overwrite' | 'ignore' | 'copy';
 export type FileOperation = 'batchRename' | 'archive' | 'encrypt';
-/** Operations the form offers, since encryption is not available yet. */
-export type OfferedOperation = Exclude<FileOperation, 'encrypt'>;
 
 export type BatchRenameConfiguration = {
   filename: string;
@@ -57,10 +55,15 @@ export type ArchiveConfiguration = {
   verifyArchive: boolean;
 };
 
+/** Encryption of the copies, with the default password of the NAS or a password of the rule. */
 export type CryptConfiguration = {
-  mode: 'encrypt' | 'decrypt';
-  output: 'single' | 'folder' | 'singlefile';
-  password: string;
+  lock: 'default' | 'rule';
+  /** Key of the rule in the encryption engine, set by the backend once it exists. */
+  key: string | null;
+  /** Password of a new key of the rule, sent once and never read back. */
+  password?: string;
+  /** Password of the saved key of the rule, sent to remove it when moving to the default one. */
+  forget?: string;
 };
 
 export type FileOperationConfigurations = {

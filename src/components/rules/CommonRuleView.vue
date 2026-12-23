@@ -56,9 +56,9 @@ function formOf(rule: BackupRule | null): RuleForm {
       ? { ...rule.schedule }
       : { frequency: 'daily', time: '', weekday: null, day: null, month: null },
     filters: rule ? rule.filters.map((filter) => ({ ...filter })) : [],
-    operations: rule ? rule.operations.filter((operation) => operation !== 'encrypt') : [],
+    operations: rule ? [...rule.operations] : [],
     operationConfigurations: rule
-      ? { ...rule.operationConfigurations, encrypt: null }
+      ? { ...rule.operationConfigurations }
       : { batchRename: null, archive: null, encrypt: null },
     duplicateResolution: rule ? rule.duplicateResolution : 'overwrite',
     verifyArchivedFiles: rule?.verifyArchivedFiles ?? false,
@@ -101,7 +101,9 @@ const ready = computed<Record<StepId, boolean>>(() => {
     schedule:
       scheduleComplete(schedule) && power.state.value !== 'loading' && offDays.value.length === 0,
     filtering: filtersComplete(filters),
-    operations: !sameDestination || operations.length > 0,
+    operations:
+      (!sameDestination || operations.length > 0) &&
+      !(operations.includes('encrypt') && (sameDestination || operations.includes('archive'))),
     destination: form.value.duplicateResolution !== null,
   };
 });
@@ -205,6 +207,7 @@ function saveRule() {
         v-model:configurations="form.operationConfigurations"
         :required="form.sameDestination"
         :keep-password="Boolean(initial?.operationConfigurations.archive)"
+        :rule-id="initial?.id ?? null"
       />
       <DestinationOptionsStep
         v-else-if="step === 'destination'"

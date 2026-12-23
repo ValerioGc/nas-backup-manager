@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     rules::{
         tests::scheduled_rule, ArchiveConfiguration, BackupRule, BatchRenameConfiguration,
-        FileOperationConfigurations, RuleFolders,
+        CryptConfiguration, FileOperationConfigurations, RuleFolders,
     },
-    test_support::{state_with, Scratch},
+    test_support::{fake_engine, state_with, Engine, Scratch},
     AppState,
 };
 use axum::{extract::State, Json};
@@ -431,4 +431,108 @@ fn an_automatic_run_removes_a_quarter_of_the_copies_at_most_and_always_a_hundred
     assert_eq!(removable(-5), 100);
     assert_eq!(removable(400), 100);
     assert_eq!(removable(4000), 1000);
+}
+
+fn sealed_rule(id: &str) -> BackupRule {
+    BackupRule {
+        operations: vec![FileOperation::Encrypt],
+        operation_configurations: FileOperationConfigurations {
+            encrypt: Some(CryptConfiguration {
+                lock: "default".to_owned(),
+                key: None,
+                password: String::new(),
+                forget: String::new(),
+            }),
+            ..FileOperationConfigurations::default()
+        },
+        ..scheduled_rule(id)
+    }
+}
+
+#[tokio::test]
+async fn an_encrypting_rule_seals_its_copies_and_keeps_the_key_file_beside_them() {
+    let disks = Scratch::new("runner-sealed");
+    disks.write("Photos/a.jpg", "a");
+    let socket = disks.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    let state = state_with(disks.path(), Some(socket)).await;
+    create(&state, sealed_rule("sealed")).await;
+    run(&state, "sealed").await;
+
+    assert_eq!(last(&state, "sealed").await.status, "ok");
+    let backup = disks.path().join("Backup/photos");
+    assert_eq!(
+        std::fs::read_to_string(backup.join("a.jpg.gpg")).expect("sealed"),
+        "SEALED:a"
+    );
+    assert!(!backup.join("a.jpg").exists());
+    let key = std::fs::read_to_string(backup.join("nas-backup-key.asc")).expect("key file");
+    assert!(key.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+    assert!(seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .any(|request| request.starts_with("GET /api/cipher/keys/default/key-file")));
+
+    run(&state, "sealed").await;
+    assert_eq!(last(&state, "sealed").await.status, "ok");
+}
+
+#[tokio::test]
+async fn copies_nothing_while_the_engine_is_not_active() {
+    let disks = Scratch::new("runner-sealed-off");
+    disks.write("Photos/a.jpg", "a");
+    let socket = disks.path().join("launcher.sock");
+    fake_engine(
+        &socket,
+        Engine {
+            active: false,
+            refuse_jobs: false,
+            ..Engine::ACTIVE
+        },
+    );
+    let state = state_with(disks.path(), Some(socket)).await;
+    create(&state, sealed_rule("idle")).await;
+    run(&state, "idle").await;
+
+    let outcome = last(&state, "idle").await;
+    assert_eq!(outcome.status, "failed");
+    assert_eq!(
+        outcome.message.as_deref(),
+        Some("the encryption engine is not active, so nothing was copied")
+    );
+    assert!(!disks.path().join("Backup/photos/a.jpg").exists());
+
+    let keyless = BackupRule {
+        operation_configurations: FileOperationConfigurations {
+            encrypt: Some(CryptConfiguration {
+                lock: "rule".to_owned(),
+                key: None,
+                password: String::new(),
+                forget: String::new(),
+            }),
+            ..FileOperationConfigurations::default()
+        },
+        ..sealed_rule("keyless")
+    };
+    let mut rule = keyless.clone();
+    rule.operation_configurations.encrypt = None;
+    rule.operations.clear();
+    create(&state, rule).await;
+    sqlx::query("UPDATE backup_rules SET operation_data = ? WHERE id = 'keyless'")
+        .bind(
+            serde_json::to_string(&rules::StoredOperationData {
+                operations: keyless.operations,
+                operation_configurations: keyless.operation_configurations,
+            })
+            .expect("json"),
+        )
+        .execute(&state.database)
+        .await
+        .expect("stored");
+    run(&state, "keyless").await;
+    assert_eq!(
+        last(&state, "keyless").await.message.as_deref(),
+        Some("the rule has no encryption key yet")
+    );
 }

@@ -38,6 +38,9 @@ export const en = {
   deleteTitle: 'Delete the rule?',
   deleteMessage: 'The rule {name} will be deleted. The files already copied stay unchanged.',
   deleteConfirm: 'Delete',
+  deleteKey: 'Remove the key of the rule too',
+  deleteKeyNote:
+    'The encrypted copies stay in the destination with the key file, which opens them with the password of the rule.',
   frequencyNames: {
     daily: 'Daily',
     weekly: 'Weekly',
@@ -126,6 +129,12 @@ export const en = {
     batchRenameDescription: 'Rename multiple files in a single operation.',
     archive: 'Create an archive',
     archiveDescription: 'Group the selected files into an archive.',
+    encrypt: 'Encryption of the copies',
+    encryptDescription: 'Each copy is encrypted by the NAS encryption engine.',
+    encryptUnavailable: 'Not available, the encryption engine is not active.',
+    encryptWithArchive: 'Not available together with an archive.',
+    encryptInPlace: 'Not available for a rule that works in the source folder.',
+    archiveWithEncrypt: 'Not available together with encryption.',
     notSaved: 'Operations are saved together with the rule.',
   },
   operationModals: {
@@ -148,6 +157,25 @@ export const en = {
     passwordMismatch: 'The passwords do not match.',
     encryptFileInfo: 'Also encrypt file names and metadata',
     verifyArchive: 'Verify the archive after it is created',
+    encryptTitle: 'Encryption of the copies',
+    useDefaultPassword: 'Default password of the NAS',
+    encryptMinimum: 'The password needs at least 14 characters.',
+    encryptKeySet:
+      'The rule has its own password. A password change takes effect at once, even without saving the rule.',
+    changePassword: 'Change password',
+    currentPassword: 'Current password',
+    newPassword: 'New password',
+    confirmNewPassword: 'Confirm new password',
+    applyPassword: 'Update password',
+    passwordChanged:
+      'Password of the rule updated. The key file in the destination is written again at the next run.',
+    passwordNotChanged: 'Password of the rule not updated.',
+    removeRuleKey: 'Remove the key of the rule',
+    rulePassword: 'Password of the rule',
+    removeRuleKeyNote:
+      'At the next run the copies are encrypted again with the default password. The key file of the rule stays in the destination for the copies not written again.',
+    encryptKeyFile:
+      'The key file is copied beside the backup, the copies open only with the password.',
   },
   filter: {
     action: 'Action',

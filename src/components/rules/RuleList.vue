@@ -5,7 +5,9 @@ import { NasConfirmDialog, describeSchedule, scheduleKind } from '@valeriogc/nas
 import { useI18n } from '@/i18n';
 import { useDateTime } from '@/composables/useDateTime';
 import CommonList from '@/components/common/CommonList.vue';
+import DeleteRuleDialog from '@/components/rules/DeleteRuleDialog.vue';
 import RuleRunStatus from '@/components/rules/RuleRunStatus.vue';
+import { hasOwnKey } from '@/services/backupRules';
 import type { ListColumn, ListedRule, SectionCode } from '@/types/backup';
 
 import editIcon from '@/assets/icons/edit.svg?url';
@@ -27,7 +29,7 @@ const emit = defineEmits<{
   edit: [rule: ListedRule];
   run: [rule: ListedRule];
   switch: [rule: ListedRule, enabled: boolean];
-  delete: [rule: ListedRule];
+  delete: [rule: ListedRule, keyPassword: string];
 }>();
 
 const { locale, t } = useI18n();
@@ -69,11 +71,11 @@ const busy = (rule: ListedRule) => props.acting.includes(rule.id);
 const runLabel = (rule: ListedRule) =>
   named(rule.running ? t.value.ruleActions.stop : t.value.ruleActions.run, rule);
 
-function confirmDelete() {
+function confirmDelete(keyPassword = '') {
   const rule = pendingDelete.value;
   pendingDelete.value = null;
   if (rule) {
-    emit('delete', rule);
+    emit('delete', rule, keyPassword);
   }
 }
 
@@ -175,8 +177,14 @@ function confirmDelete() {
     </template>
   </CommonList>
 
+  <DeleteRuleDialog
+    v-if="pendingDelete && hasOwnKey(pendingDelete)"
+    :message="named(t.deleteMessage, pendingDelete)"
+    @cancel="pendingDelete = null"
+    @confirm="confirmDelete"
+  />
   <NasConfirmDialog
-    v-if="pendingDelete"
+    v-else-if="pendingDelete"
     :title="t.deleteTitle"
     :message="named(t.deleteMessage, pendingDelete)"
     :cancel-label="t.cancel"

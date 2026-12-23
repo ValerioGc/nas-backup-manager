@@ -1,9 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  changeRulePassword,
   deleteBackupRule,
+  hasOwnKey,
   extensionsValid,
   fetchBackupRules,
   filtersComplete,
+  readEncryptionReady,
   requiredFolders,
   runBackupRule,
   saveBackupRule,
@@ -136,6 +139,18 @@ it('switches, runs, stops and deletes a rule at its own address', async () => {
   expect(request).toHaveBeenLastCalledWith('api/rules/a/stop', { method: 'POST' });
   await deleteBackupRule('a');
   expect(request).toHaveBeenLastCalledWith('api/rules/a', { method: 'DELETE' });
+  await deleteBackupRule('a', 'key password');
+  expect(request).toHaveBeenLastCalledWith('api/rules/a', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keyPassword: 'key password' }),
+  });
+  await changeRulePassword('a b', 'old password', 'new password');
+  expect(request).toHaveBeenLastCalledWith('api/rules/a%20b/encryption/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current: 'old password', new: 'new password' }),
+  });
 
   request.mockResolvedValueOnce(
     new Response(JSON.stringify({ error: 'The rule is running already.' }), { status: 409 }),
@@ -244,4 +259,57 @@ it('loads a scheduled rule and refuses a schedule that does not match its freque
       ),
   );
   await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+});
+
+it('loads an encrypting rule whose password the backend never sends back', async () => {
+  const encrypting = {
+    ...listed,
+    operations: ['encrypt'],
+    operationConfigurations: {
+      batchRename: null,
+      archive: null,
+      encrypt: { lock: 'rule', key: 'bphotos-1' },
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response(JSON.stringify([encrypting]), { status: 200 })),
+  );
+  await expect(fetchBackupRules()).resolves.toEqual([encrypting]);
+
+  const unknownLock = {
+    ...encrypting,
+    operationConfigurations: { ...encrypting.operationConfigurations, encrypt: { lock: 'x' } },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response(JSON.stringify([unknownLock]), { status: 200 })),
+  );
+  await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+});
+
+it('tells whether rules can encrypt, and answers no when the backend cannot tell', async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ready: true }), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ready: 'yes' }), { status: 200 }))
+    .mockResolvedValueOnce(new Response('', { status: 502 }));
+  vi.stubGlobal('fetch', request);
+
+  await expect(readEncryptionReady()).resolves.toBe(true);
+  await expect(readEncryptionReady()).resolves.toBe(false);
+  await expect(readEncryptionReady()).resolves.toBe(false);
+  expect(request).toHaveBeenCalledWith('api/encryption', undefined);
+});
+
+it('tells whether a rule encrypts with a key of its own', () => {
+  const encrypting = (encrypt: BackupRule['operationConfigurations']['encrypt']) => ({
+    ...rule,
+    operationConfigurations: { ...rule.operationConfigurations, encrypt },
+  });
+
+  expect(hasOwnKey(rule)).toBe(false);
+  expect(hasOwnKey(encrypting({ lock: 'default', key: null }))).toBe(false);
+  expect(hasOwnKey(encrypting({ lock: 'rule', key: null }))).toBe(false);
+  expect(hasOwnKey(encrypting({ lock: 'rule', key: 'bkey' }))).toBe(true);
 });

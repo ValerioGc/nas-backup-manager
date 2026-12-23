@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import vue from '@vitejs/plugin-vue';
 import purgecss from '@fullhuman/postcss-purgecss';
 import cssnano from 'cssnano';
+import defaultPreset from 'cssnano/presets/default';
 import combineSelectors from 'postcss-combine-duplicated-selectors';
 import type { Plugin, UserConfig } from 'vite';
 import {
@@ -122,7 +123,7 @@ export function frontendConfig(
                       .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
                       .match(/[\w-/:]+(?<!:)/g) ?? [],
                 }),
-                cssnano({ preset: 'default' }),
+                cssnano({ preset: defaultPreset }),
               ],
             },
           }

@@ -91,6 +91,12 @@ async fn volumes(State(state): State<AppState>) -> Json<Vec<files::storage::Volu
     )
 }
 
+/// Whether rules can encrypt their copies, the engine being installed, running and active.
+async fn encryption(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let ready = state.runner.launcher().cipher_ready().await.is_ok();
+    Json(json!({ "ready": ready }))
+}
+
 async fn health() -> impl IntoResponse {
     Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}))
 }
@@ -254,9 +260,14 @@ fn router(state: AppState) -> Router {
                 .delete(rules::delete_rule)
                 .patch(rules::switch_rule),
         )
+        .route(
+            "/api/rules/{id}/encryption/password",
+            post(rules::change_key_password),
+        )
         .route("/api/rules/{id}/run", post(rules::run_rule))
         .route("/api/rules/{id}/stop", post(rules::stop_rule))
         .route("/api/volumes", get(volumes))
+        .route("/api/encryption", get(encryption))
         .fallback(get(static_file))
         .with_state(state)
 }

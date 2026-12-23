@@ -5,7 +5,7 @@ import { vNasModal } from '@valeriogc/nas-base-app';
 import { useI18n } from '@/i18n';
 import closeIcon from '@/assets/icons/close.svg?url';
 
-defineProps<{ title: string; canSave: boolean }>();
+defineProps<{ title: string; canSave: boolean; saveLabel?: string }>();
 const emit = defineEmits<{ close: []; save: [] }>();
 
 const { t } = useI18n();
@@ -38,7 +38,7 @@ const titleId = useId();
       <footer class="dialog_actions">
         <button type="button" class="app_button" @click="emit('close')">{{ t.cancel }}</button>
         <button type="submit" class="app_button app_button--primary" :disabled="!canSave">
-          {{ t.save }}
+          {{ saveLabel ?? t.save }}
         </button>
       </footer>
     </form>

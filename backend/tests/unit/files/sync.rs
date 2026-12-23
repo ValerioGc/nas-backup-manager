@@ -4,7 +4,7 @@ use crate::{
         filters::{compile, Clock},
         OriginFilter,
     },
-    test_support::{database, Scratch},
+    test_support::{database, fake_engine, Engine, Scratch},
 };
 use std::time::Duration;
 
@@ -67,6 +67,7 @@ impl Bench {
             progress,
             trash: None,
             removable: u64::MAX,
+            seal: None,
         }
     }
 
@@ -79,6 +80,23 @@ impl Bench {
             .fetch_all(&self.db)
             .await
             .expect("records")
+    }
+}
+
+impl Bench {
+    /// Runs the rule with its copies encrypted by a fake engine on `socket`.
+    async fn sealed(&self, socket: &Path, mirror: bool) -> (Result<(), Stop>, Progress) {
+        let launcher = Launcher::new(Some(socket.to_path_buf()));
+        let sealer = Sealer::new(&launcher, Lock::Default);
+        let filters = Filters::default();
+        let progress = Progress::default();
+        let outcome = {
+            let mut sync = self.sync(&filters, &progress);
+            sync.mirror = mirror;
+            sync.seal = Some(&sealer);
+            sync.run_parts(false, None).await
+        };
+        (outcome, progress)
     }
 }
 
@@ -537,4 +555,305 @@ fn a_copy_that_differs_from_its_original_is_refused() {
     assert!(same_bytes(&one, &folder.path().join("none"), &cancel).is_err());
     cancel.store(true, Ordering::Relaxed);
     assert_eq!(same_bytes(&one, &two, &cancel), Err(Stop::Interrupted));
+}
+
+#[tokio::test]
+async fn encrypts_the_copies_and_remembers_their_originals() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine");
+    let socket = engine.path().join("launcher.sock");
+    let seen = fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("Photos/a.jpg", "a");
+    bench.origin.write("notes.txt", "notes");
+    bench.origin.write("ready.txt.gpg", "SEALED:ready");
+
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copied(&progress), 3);
+    assert_eq!(bench.copy("Photos/a.jpg.gpg").as_deref(), Some("SEALED:a"));
+    assert_eq!(bench.copy("Photos/a.jpg"), None);
+    assert_eq!(
+        fs::read_to_string(bench.origin.path().join("Photos/a.jpg")).expect("original"),
+        "a"
+    );
+    assert_eq!(bench.copy("ready.txt.gpg").as_deref(), Some("SEALED:ready"));
+    let records = bench.records().await;
+    assert!(records.contains(&(
+        "Photos".to_owned(),
+        "a.jpg".to_owned(),
+        "Photos/a.jpg.gpg".to_owned()
+    )));
+    assert!(records.contains(&(
+        String::new(),
+        "ready.txt.gpg".to_owned(),
+        "ready.txt.gpg".to_owned()
+    )));
+    let jobs = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|request| {
+            request.starts_with("POST /api/cipher/jobs") && request.contains(r#""action":"copy""#)
+        })
+        .count();
+    assert_eq!(jobs, 1);
+
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(
+        copied(&progress),
+        0,
+        "unchanged originals are not copied again"
+    );
+
+    std::thread::sleep(Duration::from_millis(20));
+    bench.origin.write("Photos/a.jpg", "changed");
+    fs::remove_file(bench.origin.path().join("notes.txt")).expect("removed");
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copied(&progress), 1);
+    assert_eq!(
+        bench.copy("Photos/a.jpg.gpg").as_deref(),
+        Some("SEALED:changed")
+    );
+    assert_eq!(bench.copy("notes.txt.gpg"), None);
+    assert_eq!(progress.removed.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn writes_nothing_readable_when_the_engine_does_not_encrypt() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-refused");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("refused.txt", "secret");
+    bench.origin.write("kept.txt", "kept");
+
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(bench.copy("refused.txt"), None);
+    assert_eq!(bench.copy("kept.txt.gpg").as_deref(), Some("SEALED:kept"));
+    assert!(progress.errors()[0].ends_with("refused.txt cannot be encrypted: io"));
+    assert_eq!(bench.records().await.len(), 1);
+
+    let down = Scratch::new("sync-engine-down");
+    let socket = down.path().join("launcher.sock");
+    fake_engine(
+        &socket,
+        Engine {
+            active: true,
+            refuse_jobs: true,
+            ..Engine::ACTIVE
+        },
+    );
+    bench.origin.write("new.txt", "new");
+    let (outcome, _) = bench.sealed(&socket, true).await;
+    assert_eq!(
+        outcome,
+        Err(Stop::Failed(
+            "the copies were not encrypted: not_active".to_owned()
+        ))
+    );
+    assert_eq!(bench.copy("new.txt"), None);
+    assert_eq!(bench.copy("new.txt.gpg"), None);
+    assert_eq!(bench.copy("refused.txt"), None);
+}
+
+#[tokio::test]
+async fn a_copy_beside_an_encrypted_file_takes_a_name_free_in_both_forms() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-names");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("a.txt", "new");
+    bench.destination.write("a.txt.gpg", "SEALED:someone else");
+    let filters = Filters::default();
+    let progress = Progress::default();
+    let launcher = Launcher::new(Some(socket));
+    let sealer = Sealer::new(&launcher, Lock::Default);
+    let mut sync = bench.sync(&filters, &progress);
+    sync.mirror = false;
+    sync.resolution = DuplicateResolution::Copy;
+    sync.seal = Some(&sealer);
+    assert_eq!(sync.run_parts(false, None).await, Ok(()));
+    assert_eq!(
+        bench.copy("a.txt.gpg").as_deref(),
+        Some("SEALED:someone else")
+    );
+    assert_eq!(bench.copy("a (1).txt.gpg").as_deref(), Some("SEALED:new"));
+
+    sync.resolution = DuplicateResolution::Ignore;
+    bench.origin.write("b.txt", "b");
+    bench.destination.write("b.txt.gpg", "SEALED:other");
+    assert_eq!(sync.run_parts(false, None).await, Ok(()));
+    assert_eq!(bench.copy("b.txt.gpg").as_deref(), Some("SEALED:other"));
+    assert_eq!(bench.copy("b.txt"), None);
+}
+
+/// Names in the destination folder that a run writes only for a while.
+fn leftovers(folder: &Path) -> Vec<String> {
+    fs::read_dir(folder)
+        .expect("folder")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(TEMPORARY))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_encrypted_copy_stays_until_its_update_is_encrypted() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-update");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("a.txt", "one");
+    assert_eq!(bench.sealed(&socket, true).await.0, Ok(()));
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:one"));
+
+    std::thread::sleep(Duration::from_millis(20));
+    bench.origin.write("a.txt", "two");
+    let down = Scratch::new("sync-engine-update-down");
+    let refusing = down.path().join("launcher.sock");
+    fake_engine(
+        &refusing,
+        Engine {
+            active: true,
+            refuse_jobs: true,
+            ..Engine::ACTIVE
+        },
+    );
+    assert!(bench.sealed(&refusing, true).await.0.is_err());
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:one"));
+    assert_eq!(bench.copy("a.txt"), None);
+    assert!(leftovers(bench.destination.path()).is_empty());
+
+    let launcher = Launcher::new(Some(socket));
+    let sealer = Sealer::new(&launcher, Lock::Default);
+    let trash = Trash::new(bench.destination.path().to_path_buf());
+    let filters = Filters::default();
+    let progress = Progress::default();
+    let mut sync = bench.sync(&filters, &progress);
+    sync.seal = Some(&sealer);
+    sync.trash = Some(&trash);
+    assert_eq!(sync.run_parts(false, None).await, Ok(()));
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:two"));
+    assert_eq!(
+        bench.copy(".nas-trash/a.txt.gpg").as_deref(),
+        Some("SEALED:one")
+    );
+    assert!(leftovers(bench.destination.path()).is_empty());
+}
+
+#[tokio::test]
+async fn turning_encryption_on_encrypts_the_copies_made_in_clear() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-turned-on");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("a.txt", "a");
+    assert_eq!(bench.run().await.0, Ok(()));
+    assert_eq!(bench.copy("a.txt").as_deref(), Some("a"));
+
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copied(&progress), 1);
+    assert_eq!(bench.copy("a.txt"), None);
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:a"));
+    assert_eq!(
+        bench.records().await,
+        vec![(String::new(), "a.txt".to_owned(), "a.txt.gpg".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_stop_before_the_engine_keeps_the_previous_copy() {
+    let bench = Bench::new().await;
+    bench.origin.write("a.txt", "a");
+    bench.destination.write("a.txt.gpg", "SEALED:before");
+    let launcher = Launcher::new(None);
+    let sealer = Sealer::new(&launcher, Lock::Default);
+    let filters = Filters::default();
+    let progress = Progress::default();
+    let mut sync = bench.sync(&filters, &progress);
+    sync.seal = Some(&sealer);
+    assert_eq!(sync.tree("").await, Ok(()));
+    assert_eq!(bench.copy("a.txt"), None);
+    bench.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(sync.flush().await, Ok(()));
+    assert_eq!(bench.copy("a.txt"), None);
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:before"));
+    assert!(leftovers(bench.destination.path()).is_empty());
+    assert!(bench.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_key_writes_the_copies_again_in_place() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-new-key");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("a.txt", "a");
+    bench.origin.write("ready.txt.gpg", "SEALED:ready");
+    assert_eq!(bench.sealed(&socket, true).await.0, Ok(()));
+    let keys = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT sealed_with FROM rule_files ORDER BY name")
+            .fetch_all(&bench.db)
+            .await
+            .expect("keys")
+    };
+    assert_eq!(keys().await, vec![Some("default".to_owned()); 2]);
+
+    let launcher = Launcher::new(Some(socket));
+    let sealer = Sealer::new(&launcher, Lock::Rule("bkey".to_owned()));
+    let trash = Trash::new(bench.destination.path().to_path_buf());
+    let filters = Filters::default();
+    let progress = Progress::default();
+    let mut sync = bench.sync(&filters, &progress);
+    sync.mirror = false;
+    sync.resolution = DuplicateResolution::Ignore;
+    sync.seal = Some(&sealer);
+    sync.trash = Some(&trash);
+    assert_eq!(sync.run_parts(false, None).await, Ok(()));
+    assert_eq!(copied(&progress), 2);
+    assert_eq!(keys().await, vec![Some("bkey".to_owned()); 2]);
+    assert_eq!(bench.copy("a.txt.gpg").as_deref(), Some("SEALED:a"));
+    assert_eq!(
+        bench.copy(".nas-trash/a.txt.gpg").as_deref(),
+        Some("SEALED:a")
+    );
+    assert_eq!(bench.copy("a (1).txt.gpg"), None);
+    assert_eq!(bench.copy("ready.txt.gpg").as_deref(), Some("SEALED:ready"));
+    assert!(leftovers(bench.destination.path()).is_empty());
+
+    let progress = Progress::default();
+    let mut sync = bench.sync(&filters, &progress);
+    sync.seal = Some(&sealer);
+    assert_eq!(sync.run_parts(false, None).await, Ok(()));
+    assert_eq!(copied(&progress), 0, "copies made with the key stay");
+}
+
+#[tokio::test]
+async fn an_original_encrypted_under_a_plain_name_is_copied_once() {
+    let bench = Bench::new().await;
+    let engine = Scratch::new("sync-engine-plain-name");
+    let socket = engine.path().join("launcher.sock");
+    fake_engine(&socket, Engine::ACTIVE);
+    bench.origin.write("secret.asc", "SEALED:secret");
+
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copied(&progress), 1);
+    assert_eq!(bench.copy("secret.asc").as_deref(), Some("SEALED:secret"));
+    assert_eq!(bench.copy("secret.asc.gpg"), None);
+    assert_eq!(
+        bench.records().await,
+        vec![(
+            String::new(),
+            "secret.asc".to_owned(),
+            "secret.asc".to_owned()
+        )]
+    );
+    let (outcome, progress) = bench.sealed(&socket, true).await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copied(&progress), 0);
 }

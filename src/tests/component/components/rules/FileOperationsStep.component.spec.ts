@@ -1,6 +1,29 @@
-import { expect, it } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
 import FileOperationsStep from '@/components/rules/steps/FileOperationsStep.vue';
+import { readEncryptionReady } from '@/services/backupRules';
+import type { FileOperation, FileOperationConfigurations } from '@/types/backup';
+
+vi.mock('@/services/backupRules', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/backupRules')>()),
+  readEncryptionReady: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.mocked(readEncryptionReady).mockResolvedValue(true);
+});
+
+const empty: FileOperationConfigurations = { batchRename: null, archive: null, encrypt: null };
+
+async function mountStep(
+  operations: FileOperation[],
+  configurations: FileOperationConfigurations = empty,
+  required = false,
+) {
+  const wrapper = mount(FileOperationsStep, { props: { operations, configurations, required } });
+  await flushPromises();
+  return wrapper;
+}
 
 it('selects an operation only after its required settings are saved', async () => {
   const wrapper = mount(FileOperationsStep, {
@@ -11,7 +34,7 @@ it('selects an operation only after its required settings are saved', async () =
   });
   const cards = wrapper.findAll('.operation_card');
 
-  expect(cards).toHaveLength(2);
+  expect(cards).toHaveLength(3);
   expect(cards.every((card) => card.attributes('aria-pressed') === 'false')).toBe(true);
   expect(wrapper.find('.operation_note').exists()).toBe(true);
 
@@ -110,4 +133,51 @@ it('asks for an operation when the rule works in its origin, and keeps a saved p
   expect(wrapper.emitted('update:configurations')?.at(-1)?.[0]).toMatchObject({
     archive: { archiveName: 'daily', password: '' },
   });
+});
+
+it('encrypts the copies with the default password of the NAS', async () => {
+  const wrapper = await mountStep([]);
+
+  await wrapper.get('[data-testid="operation_encrypt"]').trigger('click');
+  expect(wrapper.find('#encrypt-password').exists()).toBe(false);
+  await wrapper.get('form').trigger('submit');
+
+  expect(wrapper.emitted('update:operations')?.at(-1)).toEqual([['encrypt']]);
+  expect(wrapper.emitted('update:configurations')?.at(-1)?.[0]).toMatchObject({
+    encrypt: { lock: 'default', key: null, password: '' },
+  });
+});
+
+it('keeps encryption and an archive apart', async () => {
+  const encrypting = await mountStep(['encrypt'], {
+    ...empty,
+    encrypt: { lock: 'default', key: null, password: '' },
+  });
+  const archive = encrypting.get('[data-testid="operation_archive"]');
+  expect(archive.attributes('disabled')).toBeDefined();
+  expect(archive.text()).toContain('Non disponibile insieme alla cifratura.');
+  expect(
+    encrypting.get('[data-testid="operation_encrypt"]').attributes('disabled'),
+  ).toBeUndefined();
+
+  const archiving = await mountStep(['archive'], {
+    ...empty,
+    archive: { archiveName: 'daily', password: 'x', encryptFileInfo: false, verifyArchive: false },
+  });
+  const encrypt = archiving.get('[data-testid="operation_encrypt"]');
+  expect(encrypt.attributes('disabled')).toBeDefined();
+  expect(encrypt.text()).toContain('Non disponibile insieme a un archivio.');
+});
+
+it('offers encryption only with an active engine and outside the origin', async () => {
+  const inPlace = await mountStep([], empty, true);
+  expect(inPlace.get('[data-testid="operation_encrypt"]').text()).toContain(
+    'regola che agisce nella cartella origine',
+  );
+
+  vi.mocked(readEncryptionReady).mockResolvedValue(false);
+  const inactive = await mountStep([]);
+  const encrypt = inactive.get('[data-testid="operation_encrypt"]');
+  expect(encrypt.attributes('disabled')).toBeDefined();
+  expect(encrypt.text()).toContain('il motore di cifratura non è attivo');
 });
