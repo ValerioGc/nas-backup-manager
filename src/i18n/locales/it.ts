@@ -40,7 +40,7 @@ export const it = {
   deleteConfirm: 'Elimina',
   deleteKey: 'Rimuovi anche la chiave della regola',
   deleteKeyNote:
-    'Le copie cifrate restano nella destinazione insieme al file della chiave, che le apre con la password della regola.',
+    'Le copie cifrate restano nella destinazione con il file della chiave e si aprono con la password della regola.',
   frequencyNames: {
     daily: 'Giornaliero',
     weekly: 'Settimanale',
@@ -58,10 +58,10 @@ export const it = {
     loadTitle: 'Errore nel caricamento delle regole',
     loadRules: 'Impossibile caricare le regole di backup.',
     saveRule: 'Impossibile salvare la regola di backup.',
-    invalidAnswer: 'Il backend ha restituito una risposta non valida (HTTP {status}).',
-    requestFailed: 'Richiesta al backend non riuscita (HTTP {status}).',
-    invalidList: 'Il backend ha restituito un elenco di regole non valido.',
-    invalidRule: 'Il backend ha restituito una regola salvata non valida.',
+    invalidAnswer: 'Risposta del servizio non valida (HTTP {status}).',
+    requestFailed: 'Operazione non riuscita (HTTP {status}).',
+    invalidList: 'Elenco delle regole ricevuto non valido.',
+    invalidRule: 'Regola ricevuta non valida.',
   },
   folders: {
     name: 'Nome della regola',
@@ -70,7 +70,7 @@ export const it = {
     sameDestination: 'Usa la cartella di origine come destinazione',
     sameDestinationHint: 'Le operazioni selezionate vengono eseguite nella cartella origine.',
     sameDisk:
-      'Origine e destinazione sono sullo stesso disco. Se il disco si guasta, si perdono entrambe.',
+      'Origine e destinazione sono sullo stesso disco. Un guasto comporta la perdita di entrambe.',
     origin: 'Cartella origine',
     destination: 'Cartella destinazione',
     cloud: 'Cartella cloud',
@@ -85,8 +85,7 @@ export const it = {
     folder: 'Cartella nel disco cloud',
     folderPlaceholder: 'Per esempio Backup/Foto',
     noneTitle: 'Nessun disco cloud configurato',
-    noneDescription:
-      'I backup cloud vengono salvati su un disco cloud, configurabile nella sezione Dischi cloud dell’app Dischi.',
+    noneDescription: 'I backup cloud richiedono un disco cloud, configurabile nell’app Dischi.',
     open: 'Apri Dischi cloud',
   },
   destinationOptions: {
@@ -128,20 +127,20 @@ export const it = {
     on: 'Acceso',
     off: 'Spento',
     manualStart:
-      'Nessuna regola di accensione. Dopo lo spegnimento il NAS resta spento fino all’accensione manuale, indicata qui a mezzanotte.',
+      'Nessuna accensione pianificata. Dopo lo spegnimento è necessaria l’accensione manuale, rappresentata qui a mezzanotte.',
     offAtTime:
       'Alle {time} il NAS è spento ({days}). È necessario un orario in cui il NAS è acceso.',
     chooseTime: 'Orario di esecuzione della regola.',
   },
   fileOperations: {
     requiredInPlace:
-      'È necessaria almeno un’operazione, la regola agisce direttamente nella cartella origine.',
+      'È necessaria almeno un’operazione quando la regola agisce nella cartella origine.',
     batchRename: 'Rinomina in batch',
     batchRenameDescription: 'Rinomina più file con un’unica operazione.',
     archive: 'Crea un archivio',
     archiveDescription: 'Raggruppa i file selezionati in un archivio.',
     encrypt: 'Cifratura delle copie',
-    encryptDescription: 'Ogni copia viene cifrata dal motore di cifratura del NAS.',
+    encryptDescription: 'Ogni copia viene salvata cifrata.',
     encryptUnavailable: 'Non disponibile, il motore di cifratura non è attivo.',
     encryptWithArchive: 'Non disponibile insieme a un archivio.',
     encryptInPlace: 'Non disponibile per una regola che agisce nella cartella origine.',
@@ -175,21 +174,21 @@ export const it = {
     useDefaultPassword: 'Password predefinita del NAS',
     encryptMinimum: 'La password richiede almeno 14 caratteri.',
     encryptKeySet:
-      'La regola ha una propria password. Il cambio della password ha effetto subito, anche senza salvare la regola.',
+      'Regola con password propria. Il cambio della password ha effetto immediato, anche senza salvare la regola.',
     changePassword: 'Cambia password',
     currentPassword: 'Password attuale',
     newPassword: 'Nuova password',
     confirmNewPassword: 'Conferma nuova password',
     applyPassword: 'Aggiorna password',
     passwordChanged:
-      'Password della regola aggiornata. Il file della chiave nella destinazione viene riscritto alla prossima esecuzione.',
+      'Password della regola aggiornata. Il file della chiave nella destinazione viene aggiornato alla prossima esecuzione.',
     passwordNotChanged: 'Password della regola non aggiornata.',
     removeRuleKey: 'Rimuovi la chiave della regola',
     rulePassword: 'Password della regola',
     removeRuleKeyNote:
-      'Alla prossima esecuzione le copie vengono cifrate di nuovo con la password predefinita. Il file della chiave della regola resta nella destinazione per le copie non riscritte.',
+      'Dalla prossima esecuzione le copie vengono cifrate con la password predefinita. Il file della chiave della regola resta nella destinazione per le copie precedenti.',
     encryptKeyFile:
-      'Il file della chiave viene copiato accanto al backup, le copie si aprono solo con la password.',
+      'Il file della chiave viene copiato accanto al backup. Le copie si aprono solo con la password.',
   },
   filter: {
     action: 'Azione',

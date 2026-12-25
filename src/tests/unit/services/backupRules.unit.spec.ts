@@ -87,7 +87,7 @@ it('refuses a rule without how its runs went', async () => {
       'fetch',
       vi.fn().mockResolvedValue(new Response(JSON.stringify([broken]), { status: 200 })),
     );
-    await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+    await expect(fetchBackupRules()).rejects.toThrow('Elenco delle regole ricevuto non valido');
   }
 });
 
@@ -101,7 +101,7 @@ it('refuses saved rules whose folders are not paths', async () => {
       ),
   );
 
-  await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+  await expect(fetchBackupRules()).rejects.toThrow('Elenco delle regole ricevuto non valido');
 });
 
 it('sends all configured rule options in one save request', async () => {
@@ -160,7 +160,7 @@ it('switches, runs, stops and deletes a rule at its own address', async () => {
   );
   await expect(runBackupRule('a')).rejects.toThrow('The rule is running already.');
   request.mockResolvedValueOnce(new Response('{', { status: 200 }));
-  await expect(stopBackupRule('a')).rejects.toThrow('risposta non valida');
+  await expect(stopBackupRule('a')).rejects.toThrow('Risposta del servizio non valida');
   request.mockResolvedValueOnce(new Response('', { status: 500 }));
   await expect(deleteBackupRule('a')).rejects.toThrow('HTTP 500');
 });
@@ -284,7 +284,7 @@ it('loads a scheduled rule and refuses a schedule that does not match its freque
         ),
       ),
   );
-  await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+  await expect(fetchBackupRules()).rejects.toThrow('Elenco delle regole ricevuto non valido');
 });
 
 it('loads an encrypting rule whose password the backend never sends back', async () => {
@@ -311,7 +311,7 @@ it('loads an encrypting rule whose password the backend never sends back', async
     'fetch',
     vi.fn().mockResolvedValue(new Response(JSON.stringify([unknownLock]), { status: 200 })),
   );
-  await expect(fetchBackupRules()).rejects.toThrow('elenco di regole non valido');
+  await expect(fetchBackupRules()).rejects.toThrow('Elenco delle regole ricevuto non valido');
 });
 
 it('tells whether rules can encrypt, and answers no when the backend cannot tell', async () => {

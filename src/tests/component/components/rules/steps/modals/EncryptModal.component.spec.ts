@@ -43,7 +43,7 @@ it('asks for a password of the rule of at least 14 characters, typed twice', asy
 it('keeps the key of a rule and can move it back to the default password', async () => {
   const wrapper = mount(EncryptModal, { props: { initialValue: withKey } });
 
-  expect(wrapper.text()).toContain('La regola ha una propria password.');
+  expect(wrapper.text()).toContain('Regola con password propria.');
   expect(wrapper.find('[data-testid="encrypt_change_password"]').exists()).toBe(false);
   expect(wrapper.find('#encrypt-password').exists()).toBe(false);
   await wrapper.get('form').trigger('submit');
@@ -66,7 +66,7 @@ it('removes the key of the rule with its password when moving to the default pas
   const wrapper = mount(EncryptModal, { props: { initialValue: withKey } });
 
   await wrapper.get('[data-testid="encrypt_use_default"]').setValue(true);
-  expect(wrapper.text()).toContain('Alla prossima esecuzione le copie vengono cifrate di nuovo');
+  expect(wrapper.text()).toContain('Dalla prossima esecuzione le copie vengono cifrate');
   await wrapper.get('[data-testid="encrypt_forget_key"]').setValue(true);
   expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined();
   await wrapper.get('#encrypt-forget-password').setValue('the rule password');

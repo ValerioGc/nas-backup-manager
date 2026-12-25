@@ -40,7 +40,7 @@ export const en = {
   deleteConfirm: 'Delete',
   deleteKey: 'Remove the key of the rule too',
   deleteKeyNote:
-    'The encrypted copies stay in the destination with the key file, which opens them with the password of the rule.',
+    'The encrypted copies stay in the destination with the key file and open with the password of the rule.',
   frequencyNames: {
     daily: 'Daily',
     weekly: 'Weekly',
@@ -54,14 +54,14 @@ export const en = {
     yearly: 'Every year on {month} {day} at {time}',
   },
   errors: {
-    action: 'The operation did not succeed.',
+    action: 'Operation failed.',
     loadTitle: 'Could not load backup rules',
     loadRules: 'Unable to load backup rules.',
     saveRule: 'Unable to save the backup rule.',
-    invalidAnswer: 'The backend returned an invalid answer (HTTP {status}).',
-    requestFailed: 'The request to the backend did not succeed (HTTP {status}).',
-    invalidList: 'The backend returned an invalid list of rules.',
-    invalidRule: 'The backend returned an invalid saved rule.',
+    invalidAnswer: 'Invalid answer from the service (HTTP {status}).',
+    requestFailed: 'Operation failed (HTTP {status}).',
+    invalidList: 'Invalid list of rules received.',
+    invalidRule: 'Invalid rule received.',
   },
   folders: {
     name: 'Rule name',
@@ -69,7 +69,7 @@ export const en = {
     watched: 'Source folder',
     sameDestination: 'Use the source folder as destination',
     sameDestinationHint: 'The selected operations run in the source folder.',
-    sameDisk: 'Source and destination are on the same disk. If the disk fails, both are lost.',
+    sameDisk: 'Source and destination are on the same disk. A failure loses both.',
     origin: 'Source folder',
     destination: 'Destination folder',
     cloud: 'Cloud folder',
@@ -85,7 +85,7 @@ export const en = {
     folderPlaceholder: 'For example Backup/Photos',
     noneTitle: 'No cloud disk configured',
     noneDescription:
-      'Cloud backups are saved on a cloud disk, configured in the Cloud disks section of the Disks app.',
+      'Cloud backups require a cloud disk, which can be configured in the Disks app.',
     open: 'Open Cloud disks',
   },
   destinationOptions: {
@@ -93,7 +93,7 @@ export const en = {
     mirror: 'Mirror, the destination follows the source',
     mirrorHint:
       'Files removed from the source are removed from the destination too. Files already there and files excluded by the filters are never deleted.',
-    mirrorCloudHint: 'Files removed from the origin are moved to the trash of the cloud service.',
+    mirrorCloudHint: 'Files removed from the source are moved to the trash of the cloud service.',
     copyOnly: 'Copy only, no file is deleted',
     conflictTitle: 'Duplicate file handling',
     conflictLabel: 'When a file with the same name already exists',
@@ -124,19 +124,18 @@ export const en = {
     on: 'On',
     off: 'Off',
     manualStart:
-      'No start rule. After a shutdown the NAS stays off until it is switched on by hand, shown here as midnight.',
+      'No scheduled power-on. After a shutdown the NAS has to be turned on manually, shown here at midnight.',
     offAtTime: 'At {time} the NAS is off ({days}). A time when the NAS is on is required.',
     chooseTime: 'Time the rule runs at.',
   },
   fileOperations: {
-    requiredInPlace:
-      'At least one operation is required, the rule works directly in the source folder.',
+    requiredInPlace: 'At least one operation is required when the rule works in the source folder.',
     batchRename: 'Batch rename',
     batchRenameDescription: 'Rename multiple files in a single operation.',
     archive: 'Create an archive',
     archiveDescription: 'Group the selected files into an archive.',
     encrypt: 'Encryption of the copies',
-    encryptDescription: 'Each copy is encrypted by the NAS encryption engine.',
+    encryptDescription: 'Each copy is saved encrypted.',
     encryptUnavailable: 'Not available, the encryption engine is not active.',
     encryptWithArchive: 'Not available together with an archive.',
     encryptInPlace: 'Not available for a rule that works in the source folder.',
@@ -170,21 +169,21 @@ export const en = {
     useDefaultPassword: 'Default password of the NAS',
     encryptMinimum: 'The password needs at least 14 characters.',
     encryptKeySet:
-      'The rule has its own password. A password change takes effect at once, even without saving the rule.',
+      'Rule with its own password. A password change takes effect immediately, even without saving the rule.',
     changePassword: 'Change password',
     currentPassword: 'Current password',
     newPassword: 'New password',
     confirmNewPassword: 'Confirm new password',
     applyPassword: 'Update password',
     passwordChanged:
-      'Password of the rule updated. The key file in the destination is written again at the next run.',
+      'Password of the rule updated. The key file in the destination is updated at the next run.',
     passwordNotChanged: 'Password of the rule not updated.',
     removeRuleKey: 'Remove the key of the rule',
     rulePassword: 'Password of the rule',
     removeRuleKeyNote:
-      'At the next run the copies are encrypted again with the default password. The key file of the rule stays in the destination for the copies not written again.',
+      'From the next run the copies are encrypted with the default password. The key file of the rule stays in the destination for the earlier copies.',
     encryptKeyFile:
-      'The key file is copied beside the backup, the copies open only with the password.',
+      'The key file is copied beside the backup. The copies open only with the password.',
   },
   filter: {
     action: 'Action',
