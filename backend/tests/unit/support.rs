@@ -160,9 +160,198 @@ fn about_key(line: &str, body: &str) -> (u16, String) {
     }
 }
 
+/// The cloud disk `DISK` of the fake launcher, its files with the folder they are in.
+#[derive(Default)]
+pub struct FakeCloud {
+    pub files: Vec<FakeFile>,
+    /// Codes the next requests meet, first to last. An empty one lets a request through.
+    pub refusals: Vec<&'static str>,
+    pub total: Option<u64>,
+    pub uploads: usize,
+    made: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeFile {
+    pub id: String,
+    pub parent: String,
+    pub name: String,
+    pub note: String,
+    pub content: Option<String>,
+}
+
+pub const DISK: &str = "c-0123456789ab";
+
+/// The value of a parameter in the address of a request line.
+fn parameter(line: &str, name: &str) -> Option<String> {
+    let query = line.split(' ').nth(1)?.split_once('?')?.1;
+    let value = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))?;
+    let mut bytes = Vec::new();
+    let mut rest = value.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let code = [rest.next()?, rest.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&code).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+impl FakeCloud {
+    /// Paths of the files, folders ending in a slash.
+    pub fn paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.files.iter().map(|file| self.path(file)).collect();
+        paths.sort();
+        paths
+    }
+
+    fn path(&self, file: &FakeFile) -> String {
+        let above = self.files.iter().find(|folder| folder.id == file.parent);
+        let end = if file.content.is_none() { "/" } else { "" };
+        format!(
+            "{}{}{end}",
+            above.map(|folder| self.path(folder)).unwrap_or_default(),
+            file.name
+        )
+    }
+
+    pub fn content(&self, path: &str) -> Option<String> {
+        self.files
+            .iter()
+            .find(|file| self.path(file) == path)
+            .and_then(|file| file.content.clone())
+    }
+
+    /// Removes a file, or a folder with what it holds, as from the page of the service.
+    pub fn remove(&mut self, id: &str) {
+        self.files.retain(|file| file.id != id);
+        while let Some(orphan) = self
+            .files
+            .iter()
+            .position(|file| !file.parent.is_empty() && !self.has(&file.parent))
+        {
+            self.files.remove(orphan);
+        }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.files.iter().any(|file| file.id == id)
+    }
+
+    fn add(&mut self, file: FakeFile) -> serde_json::Value {
+        self.made += 1;
+        let id = format!("f{}", self.made);
+        let shown = serde_json::json!({ "id": id, "name": file.name, "note": file.note });
+        self.files.push(FakeFile { id, ..file });
+        shown
+    }
+
+    fn answer(&mut self, line: &str, body: &str) -> (u16, String) {
+        let refusal = if self.refusals.is_empty() {
+            ""
+        } else {
+            self.refusals.remove(0)
+        };
+        if !refusal.is_empty() {
+            return (503, format!(r#"{{"error":"{refusal}"}}"#));
+        }
+        if line.starts_with("GET /api/cloud ") {
+            let disk = serde_json::json!([{ "id": DISK, "name": "Drive", "connected": true }]);
+            return (200, disk.to_string());
+        }
+        assert!(line.contains(&format!(" /api/cloud/{DISK}/")), "{line}");
+        let answer = if line.contains("/usage ") {
+            let used: usize = self
+                .files
+                .iter()
+                .flat_map(|file| &file.content)
+                .map(String::len)
+                .sum();
+            serde_json::json!({ "account": "a", "used": used, "total": self.total })
+        } else if line.contains("/folders ") {
+            let asked: serde_json::Value = serde_json::from_str(body).expect("folder");
+            let parent = asked["parent"].as_str().unwrap_or_default().to_owned();
+            let name = asked["name"].as_str().expect("name").to_owned();
+            let found = self
+                .files
+                .iter()
+                .find(|file| file.content.is_none() && file.parent == parent && file.name == name);
+            match found {
+                Some(found) => serde_json::json!({ "id": found.id, "name": name }),
+                None => self.add(FakeFile {
+                    parent,
+                    name,
+                    ..FakeFile::default()
+                }),
+            }
+        } else if line.starts_with("GET ") {
+            // One file a page, so every listing has to follow the pages.
+            let folder = parameter(line, "folder").expect("folder");
+            let page: usize = parameter(line, "page").map_or(0, |page| page.parse().expect("page"));
+            let mut inside = self
+                .files
+                .iter()
+                .filter(|file| file.parent == folder)
+                .skip(page);
+            let files: Vec<_> = inside
+                .next()
+                .iter()
+                .map(|file| serde_json::json!({ "id": file.id, "name": file.name, "note": file.note }))
+                .collect();
+            let next = inside.next().map(|_| (page + 1).to_string());
+            serde_json::json!({ "files": files, "next": next })
+        } else if line.starts_with("DELETE ") {
+            let path = line.split(' ').nth(1).expect("path");
+            let id = path.rsplit('/').next().expect("id");
+            if !self.has(id) {
+                return (404, r#"{"error":"cloud_missing"}"#.to_owned());
+            }
+            self.remove(id);
+            return (204, String::new());
+        } else {
+            let of = |name: &str| parameter(line, name).unwrap_or_default();
+            assert_eq!(of("size"), body.len().to_string());
+            self.uploads += 1;
+            let file = FakeFile {
+                id: of("replace"),
+                parent: of("parent"),
+                name: of("name"),
+                note: of("note"),
+                content: Some(body.to_owned()),
+            };
+            assert!(self.has(&file.parent), "{line}");
+            if file.id.is_empty() {
+                self.add(file)
+            } else {
+                let kept = self
+                    .files
+                    .iter_mut()
+                    .find(|kept| kept.id == file.id)
+                    .expect("replaced");
+                kept.clone_from(&file);
+                serde_json::json!({ "id": file.id, "name": file.name, "note": file.note })
+            }
+        };
+        (200, answer.to_string())
+    }
+}
+
 /// A launcher socket that answers like the launcher with the encryption engine behind it, and
 /// records each request line with its body.
 pub fn fake_engine(socket: &Path, engine: Engine) -> Arc<std::sync::Mutex<Vec<String>>> {
+    fake_launcher(socket, engine).0
+}
+
+type Shared<T> = Arc<std::sync::Mutex<T>>;
+
+/// The same launcher with its cloud disk.
+pub fn fake_launcher(socket: &Path, engine: Engine) -> (Shared<Vec<String>>, Shared<FakeCloud>) {
+    let cloud = Arc::new(std::sync::Mutex::new(FakeCloud::default()));
+    let disk = Arc::clone(&cloud);
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::UnixListener::bind(socket).expect("socket");
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -192,7 +381,9 @@ pub fn fake_engine(socket: &Path, engine: Engine) -> Arc<std::sync::Mutex<Vec<St
             let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
             let line = head.lines().next().unwrap_or_default().to_owned();
             kept.lock().expect("seen").push(format!("{line} {body}"));
-            let (status, answer) = if line.starts_with("GET /api/cipher ") {
+            let (status, answer) = if line.contains(" /api/cloud") {
+                disk.lock().expect("cloud").answer(&line, body)
+            } else if line.starts_with("GET /api/cipher ") {
                 let version = if engine.version.is_empty() {
                     String::new()
                 } else {
@@ -245,5 +436,5 @@ pub fn fake_engine(socket: &Path, engine: Engine) -> Arc<std::sync::Mutex<Vec<St
             let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
-    seen
+    (seen, cloud)
 }

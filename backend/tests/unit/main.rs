@@ -243,3 +243,22 @@ async fn tells_whether_rules_can_encrypt() {
     let Json(answer) = encryption(State(crate::test_support::state().await)).await;
     assert_eq!(answer, json!({ "ready": false }));
 }
+
+#[tokio::test]
+async fn lists_the_cloud_disks_or_says_why_there_are_none() {
+    use crate::test_support::{fake_launcher, state_with, Engine, Scratch, DISK};
+    let scratch = Scratch::new("main-cloud");
+    let socket = scratch.path().join("launcher.sock");
+    let _fake = fake_launcher(&socket, Engine::ACTIVE);
+    let state = state_with(scratch.path(), Some(socket)).await;
+    let Json(answer) = cloud_disks(State(state)).await;
+    assert_eq!(
+        answer,
+        json!({ "disks": [{ "id": DISK, "name": "Drive", "connected": true }] })
+    );
+    let Json(answer) = cloud_disks(State(crate::test_support::state().await)).await;
+    assert_eq!(
+        answer,
+        json!({ "disks": [], "error": "no launcher socket" })
+    );
+}

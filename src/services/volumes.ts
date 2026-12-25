@@ -1,4 +1,4 @@
-import type { ReadableFolder, VolumeName } from '@/types/nas';
+import type { CloudDisk, ReadableFolder, VolumeName } from '@/types/nas';
 
 function isVolumeName(value: unknown): value is VolumeName {
   return (
@@ -14,6 +14,22 @@ export async function fetchVolumeNames(): Promise<VolumeName[]> {
     const response = await fetch('api/volumes');
     const names: unknown = response.ok ? await response.json() : [];
     return Array.isArray(names) ? names.filter(isVolumeName) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isCloudDisk(value: unknown): value is CloudDisk {
+  return isVolumeName(value) && typeof (value as unknown as CloudDisk).connected === 'boolean';
+}
+
+/** The cloud disks connected in the disk manager, none when they cannot be read. */
+export async function fetchCloudDisks(): Promise<CloudDisk[]> {
+  try {
+    const response = await fetch('api/cloud');
+    const answer: unknown = response.ok ? await response.json() : null;
+    const disks = (answer as { disks?: unknown } | null)?.disks;
+    return Array.isArray(disks) ? disks.filter(isCloudDisk) : [];
   } catch {
     return [];
   }

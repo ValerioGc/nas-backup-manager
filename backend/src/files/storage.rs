@@ -130,6 +130,21 @@ impl Storage {
         })
     }
 
+    /// A disk of the NAS that can hold files for a while, the one of `origin` when it can.
+    pub fn staging(&self, origin: &Folder) -> Option<PathBuf> {
+        if !origin.network {
+            return Some(origin.volume.clone());
+        }
+        match self {
+            Self::Volumes(volumes) => volumes
+                .iter()
+                .filter(|volume| !volume.network)
+                .filter_map(|volume| volume.path.canonicalize().ok())
+                .find(|path| is_mounted(path)),
+            Self::Root(root) => root.canonicalize().ok(),
+        }
+    }
+
     /// Disk names the page shows instead of ids, empty without a registry.
     pub fn names(&self) -> Vec<VolumeName> {
         match self {
@@ -159,6 +174,22 @@ pub async fn holds_files(path: &Path) -> Result<bool, String> {
             listed.map_err(|error| format!("{} cannot be read: {error}", path.display()))
         }
     }
+}
+
+/// Bytes free on the disk of a folder, `None` when the system does not tell.
+pub async fn free_bytes(folder: &Path) -> Option<u64> {
+    let output = tokio::process::Command::new("df")
+        .args(["--output=avail", "-B1", "--"])
+        .arg(folder)
+        .output()
+        .await
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .nth(1)?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Tells whether a folder is a mount point, since a disconnected disk leaves an empty folder

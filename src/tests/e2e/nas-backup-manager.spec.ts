@@ -63,6 +63,44 @@ test('the Cloud page points to the cloud disks and adds no rule without one', as
   await expect(page.getByTestId('rule_add')).toHaveCount(0);
 });
 
+test('adds a cloud rule that follows the changes', async ({ page }) => {
+  await page.route('**/api/cloud', (route) =>
+    route.fulfill({ json: { disks: [{ id: 'c-0123456789ab', name: 'Drive', connected: true }] } }),
+  );
+  const next = page.getByRole('button', { name: 'Avanti' });
+  const cloudRule = {
+    ...rule('cloudy', 'Cloud photos'),
+    type: 'cloud',
+    enabled: false,
+    folders: { origin: '/cloudy/origin', destination: null, cloud: '/c-0123456789ab/Photos' },
+    duplicateResolution: null,
+  };
+  const created = await page.request.post('/api/rules', { data: cloudRule });
+  expect(created.status(), await created.text()).toBe(201);
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Cloud', exact: true }).click();
+  await expect(page.getByTestId('rule_add')).toBeVisible();
+  await page.getByTestId('rule_edit_cloudy').click();
+  await expect(page.getByTestId('cloud_disk')).toHaveValue('c-0123456789ab');
+  await page.getByTestId('cloud_folder').fill('Backup/Photos');
+  await next.click();
+  await page.getByTestId('cloud_real_time').check({ force: true });
+  await next.click();
+  await next.click();
+  await expect(page.getByTestId('operation_archive')).toBeDisabled();
+  await expect(page.getByTestId('cloud_readable')).toBeVisible();
+  await next.click();
+  await page.getByRole('button', { name: 'Salva' }).click();
+
+  await expect(page.getByRole('row', { name: /Cloud photos/ })).toContainText('In tempo reale');
+  const rules = (await (await page.request.get('/api/rules')).json()) as BackupRule[];
+  expect(rules.find((item) => item.id === 'cloudy')).toMatchObject({
+    folders: { cloud: '/c-0123456789ab/Backup/Photos' },
+    schedule: null,
+  });
+});
+
 test('runs a rule from its row and shows how it went', async ({ page }) => {
   seed('run', { 'report.pdf': 'report', 'sub/photo.jpg': 'photo', 'draft.tmp': 'draft' });
   const created = await page.request.post('/api/rules', { data: rule('run', 'Documents') });

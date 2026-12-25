@@ -97,6 +97,14 @@ async fn encryption(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({ "ready": ready }))
 }
 
+/// The cloud disks a rule can use, and why there are none when the launcher does not list them.
+async fn cloud_disks(State(state): State<AppState>) -> Json<serde_json::Value> {
+    match state.runner.launcher().cloud_disks().await {
+        Ok(disks) => Json(json!({ "disks": disks })),
+        Err(refusal) => Json(json!({ "disks": [], "error": refusal.reason() })),
+    }
+}
+
 async fn health() -> impl IntoResponse {
     Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}))
 }
@@ -268,6 +276,7 @@ fn router(state: AppState) -> Router {
         .route("/api/rules/{id}/stop", post(rules::stop_rule))
         .route("/api/volumes", get(volumes))
         .route("/api/encryption", get(encryption))
+        .route("/api/cloud", get(cloud_disks))
         .fallback(get(static_file))
         .with_state(state)
 }

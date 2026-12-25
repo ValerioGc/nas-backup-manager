@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     rules::{
         tests::scheduled_rule, ArchiveConfiguration, BackupRule, BatchRenameConfiguration,
-        CryptConfiguration, FileOperationConfigurations, RuleFolders,
+        CryptConfiguration, FileOperationConfigurations,
     },
     test_support::{fake_engine, state_with, Engine, Scratch},
     AppState,
@@ -84,23 +84,6 @@ async fn a_run_that_cannot_work_says_why() {
     let outcome = last(&state, "nowhere").await;
     assert_eq!(outcome.status, "failed");
     assert!(outcome.message.expect("why").contains("/Photos"));
-
-    create(
-        &state,
-        BackupRule {
-            rule_type: "cloud".to_owned(),
-            folders: RuleFolders {
-                cloud: Some("/mnt/share".to_owned()),
-                ..RuleFolders::default()
-            },
-            ..scheduled_rule("cloudy")
-        },
-    )
-    .await;
-    let refused = Runner::start(&state.runner, "cloudy", None, true)
-        .await
-        .expect_err("not yet");
-    assert_eq!(refused.status, axum::http::StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

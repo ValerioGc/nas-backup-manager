@@ -1,10 +1,16 @@
 <script setup lang="ts">
 
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useNasLauncherContext } from '@/composables/useNasLauncherContext';
-import { minuteOf, offAt, randomUuid } from '@valeriogc/nas-base-app';
+import { minuteOf, NasSwitch, offAt, randomUuid } from '@valeriogc/nas-base-app';
 import { scheduleWeekdays, usePowerSchedule } from '@/composables/usePowerSchedule';
-import { filtersComplete, requiredFolders, scheduleComplete } from '@/services/backupRules';
+import {
+  filtersComplete,
+  isRealTime,
+  readEncryptionReady,
+  requiredFolders,
+  scheduleComplete,
+} from '@/services/backupRules';
 
 import CommonProgress from '@/components/common/CommonProgress.vue';
 import OriginDestinationStep from '@/components/rules/steps/OriginDestinationStep.vue';
@@ -55,6 +61,7 @@ function formOf(rule: BackupRule | null): RuleForm {
     schedule: rule?.schedule
       ? { ...rule.schedule }
       : { frequency: 'daily', time: '', weekday: null, day: null, month: null },
+    realTime: rule?.type === 'cloud' && isRealTime(rule),
     filters: rule ? rule.filters.map((filter) => ({ ...filter })) : [],
     operations: rule ? [...rule.operations] : [],
     operationConfigurations: rule
@@ -67,21 +74,34 @@ function formOf(rule: BackupRule | null): RuleForm {
 
 const currentStep = ref(1);
 const form = ref<RuleForm>(formOf(props.initial));
-const saved = JSON.stringify(form.value);
+const saved = ref(JSON.stringify(form.value));
+
+// The copies of a new cloud rule are encrypted unless the choice is removed.
+onMounted(async () => {
+  if (props.section !== 'cloud' || props.initial || !(await readEncryptionReady())) {
+    return;
+  }
+  const encrypted = (rule: RuleForm): RuleForm => ({
+    ...rule,
+    operations: ['encrypt'],
+    operationConfigurations: {
+      ...rule.operationConfigurations,
+      encrypt: { lock: 'default', key: null },
+    },
+  });
+  form.value = encrypted(form.value);
+  saved.value = JSON.stringify(encrypted(formOf(null)));
+});
 
 const steps = computed(() => stepsBySection[props.section]);
 const step = computed(() => steps.value[currentStep.value - 1]);
 const isLast = computed(() => currentStep.value === steps.value.length);
-const scheduled = computed(() => steps.value.includes('schedule'));
+const cloud = computed(() => props.section === 'cloud');
+const scheduled = computed(() => steps.value.includes('schedule') && !form.value.realTime);
 const title = computed(() =>
   props.initial ? t.value.editRule : t.value.modalTitles[props.section],
 );
-const stepTitle = computed(
-  () =>
-    t.value.stepLabels[
-      props.section === 'cloud' && step.value === 'folders' ? 'cloudFolder' : step.value
-    ],
-);
+const stepTitle = computed(() => t.value.stepLabels[step.value]);
 
 const offDays = computed(() => {
   const minute = minuteOf(form.value.schedule.time);
@@ -99,12 +119,13 @@ const ready = computed<Record<StepId, boolean>>(() => {
       trimmed.length <= 80 &&
       requiredFolders(props.section, sameDestination).every((kind) => folders[kind] !== null),
     schedule:
-      scheduleComplete(schedule) && power.state.value !== 'loading' && offDays.value.length === 0,
+      form.value.realTime ||
+      (scheduleComplete(schedule) && power.state.value !== 'loading' && offDays.value.length === 0),
     filtering: filtersComplete(filters),
     operations:
       (!sameDestination || operations.length > 0) &&
       !(operations.includes('encrypt') && (sameDestination || operations.includes('archive'))),
-    destination: form.value.duplicateResolution !== null,
+    destination: cloud.value || form.value.duplicateResolution !== null,
   };
 });
 const canContinue = computed(() => ready.value[step.value]);
@@ -127,7 +148,7 @@ watch(
 );
 
 // The parent hears only when the rule starts or stops differing from the saved one.
-const dirty = computed(() => JSON.stringify(form.value) !== saved);
+const dirty = computed(() => JSON.stringify(form.value) !== saved.value);
 watch(dirty, (isDirty) => emit('dirty-change', isDirty), { immediate: true });
 
 function previous() {
@@ -157,6 +178,7 @@ function saveRule() {
     sameDestination: props.section === 'rtl' && rule.sameDestination,
     syncMode: rule.sameDestination ? 'copy' : rule.syncMode,
     schedule: scheduled.value ? rule.schedule : null,
+    duplicateResolution: cloud.value ? null : rule.duplicateResolution,
     createdAt: props.initial?.createdAt ?? new Date().toISOString(),
   });
 }
@@ -192,20 +214,27 @@ function saveRule() {
         v-model:same-destination="form.sameDestination"
         :type="section"
       />
-      <ScheduleStep
-        v-else-if="step === 'schedule'"
-        v-model:schedule="form.schedule"
-        :ranges="power.ranges.value"
-        :power="power.state.value"
-        :manual-start="power.manualStart.value"
-        :off-days="offDays"
-      />
+      <template v-else-if="step === 'schedule'">
+        <div v-if="cloud" class="real_time">
+          <NasSwitch v-model="form.realTime" :label="t.realTime" testid="cloud_real_time" />
+          <small>{{ t.schedule.realTimeHint }}</small>
+        </div>
+        <ScheduleStep
+          v-if="!form.realTime"
+          v-model:schedule="form.schedule"
+          :ranges="power.ranges.value"
+          :power="power.state.value"
+          :manual-start="power.manualStart.value"
+          :off-days="offDays"
+        />
+      </template>
       <OriginFilteringStep v-else-if="step === 'filtering'" v-model:rules="form.filters" />
       <FileOperationsStep
         v-else-if="step === 'operations'"
         v-model:operations="form.operations"
         v-model:configurations="form.operationConfigurations"
         :required="form.sameDestination"
+        :cloud="cloud"
         :keep-password="Boolean(initial?.operationConfigurations.archive)"
         :rule-id="initial?.id ?? null"
       />
@@ -215,6 +244,7 @@ function saveRule() {
         v-model:verify-archived-files="form.verifyArchivedFiles"
         v-model:sync-mode="form.syncMode"
         :in-place="form.sameDestination"
+        :cloud="cloud"
       />
     </div>
 
@@ -295,6 +325,17 @@ h2 {
 .step_title {
   margin: 0 0 20px;
   font-size: 20px;
+}
+
+.real_time {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 20px;
+
+  small {
+    color: var(--nas-muted);
+    font-size: 13px;
+  }
 }
 
 .close_button {

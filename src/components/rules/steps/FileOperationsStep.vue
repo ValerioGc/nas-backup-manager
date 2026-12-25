@@ -15,9 +15,14 @@ import renameIcon from '@/assets/icons/rename.svg?url';
 /**
  * `required` marks a rule that writes into its origin and needs an operation. `keepPassword`
  * marks a saved rule, where an empty archive password keeps the current one. `ruleId` names a
- * saved rule.
+ * saved rule. `cloud` marks a rule whose copies leave the NAS.
  */
-const props = defineProps<{ required?: boolean; keepPassword?: boolean; ruleId?: string | null }>();
+const props = defineProps<{
+  required?: boolean;
+  keepPassword?: boolean;
+  ruleId?: string | null;
+  cloud?: boolean;
+}>();
 const selectedOperations = defineModel<FileOperation[]>('operations', { required: true });
 const configurations = defineModel<FileOperationConfigurations>('configurations', {
   required: true,
@@ -43,9 +48,15 @@ const blockedBy = computed<Record<FileOperation, string | null>>(() => {
   } else if (selected('archive')) {
     encrypt = messages.encryptWithArchive;
   }
+  let archive: string | null = null;
+  if (props.cloud) {
+    archive = messages.archiveInCloud;
+  } else if (selected('encrypt')) {
+    archive = messages.archiveWithEncrypt;
+  }
   return {
     batchRename: null,
-    archive: selected('encrypt') ? messages.archiveWithEncrypt : null,
+    archive,
     encrypt,
   };
 });
@@ -126,6 +137,14 @@ function saveOperation<K extends FileOperation>(
 
     <p v-if="required && selectedOperations.length === 0" class="operation_note" role="alert">
       {{ t.fileOperations.requiredInPlace }}
+    </p>
+    <p
+      v-if="cloud && !selected('encrypt')"
+      class="operation_note"
+      role="note"
+      data-testid="cloud_readable"
+    >
+      {{ t.fileOperations.cloudReadable }}
     </p>
     <p class="operation_note" role="note">{{ t.fileOperations.notSaved }}</p>
 

@@ -73,8 +73,23 @@ pub struct RuleFolders {
     pub origin: Option<String>,
     #[serde(default)]
     pub destination: Option<String>,
+    /// Cloud disk and folder in it, as `/c-0123456789ab/Photos`.
     #[serde(default)]
     pub cloud: Option<String>,
+}
+
+impl BackupRule {
+    /// Whether the rule follows the changes instead of a schedule.
+    pub fn is_real_time(&self) -> bool {
+        self.schedule.is_none() && matches!(self.rule_type.as_str(), "rtl" | "cloud")
+    }
+}
+
+/// The cloud disk and the folder in it of a `cloud` path.
+pub fn cloud_target(path: &str) -> Option<(&str, &str)> {
+    let (disk, folder) = path.strip_prefix('/')?.split_once('/')?;
+    let folder = folder.trim_matches('/');
+    (!disk.is_empty() && !folder.is_empty()).then_some((disk, folder))
 }
 
 /// Whether the destination mirrors the origin, deletions included, or only receives copies.
@@ -449,6 +464,7 @@ pub async fn create_rule(
         return Err(ApiError::conflict("A rule with this id exists already."));
     }
     require_passwords(&rule)?;
+    own_cloud_folder(&state.database, &rule).await?;
     prepare_key(state.runner.launcher(), &mut rule, None).await?;
     save(&state.database, &state.secret_cipher, &rule, false).await?;
     state.runner.rules_changed(Some(&rule.id)).await;
@@ -475,6 +491,7 @@ pub async fn update_rule(
     }
     keep_passwords(&mut rule, &current.rule);
     require_passwords(&rule)?;
+    own_cloud_folder(&state.database, &rule).await?;
     prepare_key(state.runner.launcher(), &mut rule, Some(&current.rule)).await?;
     // A new origin, destination or sync mode means the previous copies no longer belong to the rule
     // and stay where they are.
@@ -620,6 +637,32 @@ fn normalized(mut rule: BackupRule) -> Result<BackupRule, ApiError> {
         rule.sync_mode = SyncMode::Copy;
     }
     Ok(rule)
+}
+
+/// Refuses a cloud folder inside the one of another rule or around it, where each rule would take
+/// the copies of the other as its own.
+async fn own_cloud_folder(db: &SqlitePool, rule: &BackupRule) -> Result<(), ApiError> {
+    let Some(folder) = &rule.folders.cloud else {
+        return Ok(());
+    };
+    let others: Vec<String> = sqlx::query_scalar(
+        "SELECT cloud_path FROM backup_rules WHERE cloud_path IS NOT NULL AND id <> ?",
+    )
+    .bind(&rule.id)
+    .fetch_all(db)
+    .await
+    .map_err(ApiError::internal)?;
+    let folder = Path::new(folder);
+    if others
+        .iter()
+        .map(Path::new)
+        .any(|other| other.starts_with(folder) || folder.starts_with(other))
+    {
+        return Err(ApiError::conflict(
+            "Another backup already uses this folder of the cloud disk.",
+        ));
+    }
+    Ok(())
 }
 
 /// Fields that decide which destination files belong to the rule. When they change the records are
@@ -848,11 +891,12 @@ pub fn validate_rule(rule: &BackupRule) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Real-time rules run on every change and take no schedule, the others require one.
+/// Real-time rules run on every change and take no schedule, the others require one. A cloud rule
+/// may be either, and without a schedule it follows the changes.
 pub fn validate_schedule(rule_type: &str, schedule: Option<&RuleSchedule>) -> Result<(), ApiError> {
     match (rule_type, schedule) {
         ("rtl", Some(_)) => Err(ApiError::bad_request("A real-time backup has no schedule.")),
-        ("rtl", None) => Ok(()),
+        ("rtl" | "cloud", None) => Ok(()),
         (_, None) => Err(ApiError::bad_request("The schedule is required.")),
         (_, Some(schedule)) => schedule.validate().map_err(ApiError::bad_request),
     }
@@ -870,6 +914,11 @@ fn validate_operations(rule: &BackupRule) -> Result<(), ApiError> {
     {
         return Err(ApiError::bad_request(
             "Encryption works on copies, without an archive and outside the origin.",
+        ));
+    }
+    if rule.rule_type == "cloud" && rule.operations.contains(&FileOperation::Archive) {
+        return Err(ApiError::bad_request(
+            "A cloud backup uploads the files one by one, without an archive.",
         ));
     }
     let configurations = &rule.operation_configurations;
@@ -952,7 +1001,7 @@ pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
     let required: &[&str] = match (rule.rule_type.as_str(), rule.same_destination) {
         ("scheduled", _) | ("rtl", false) => &["origin", "destination"],
         ("rtl", true) => &["origin"],
-        _ => &["cloud"],
+        _ => &["origin", "cloud"],
     };
     for (kind, path) in [
         ("origin", &folders.origin),
@@ -977,6 +1026,15 @@ pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
             }
             _ => {}
         }
+    }
+    if folders
+        .cloud
+        .as_deref()
+        .is_some_and(|path| cloud_target(path).is_none())
+    {
+        return Err(ApiError::bad_request(
+            "A cloud backup needs a cloud disk and a folder in it.",
+        ));
     }
     if let (Some(origin), Some(destination)) = (&folders.origin, &folders.destination) {
         let (origin, destination) = (Path::new(origin), Path::new(destination));

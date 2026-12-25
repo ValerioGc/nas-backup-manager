@@ -1,8 +1,9 @@
 <script setup lang="ts">
 
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { NasAppLayout, NasConfirmDialog, type NasCategory } from '@valeriogc/nas-base-app';
 import { useBackupRules } from '@/composables/useBackupRules';
+import { useCloudDisks } from '@/composables/useCloudDisks';
 import { useNasLauncherContext } from '@/composables/useNasLauncherContext';
 import { saveBackupRule } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
@@ -19,6 +20,7 @@ import scheduledIcon from '@/assets/icons/scheduled.svg?url';
 const { t } = useNasLauncherContext();
 const { bySection, loading, loadError, acting, actionError, load, runOrStop, setEnabled, remove } =
   useBackupRules();
+const { disks: cloudDisks, load: loadCloudDisks } = useCloudDisks();
 
 const sectionIcons: Record<SectionCode, string> = {
   scheduled: scheduledIcon,
@@ -44,6 +46,11 @@ const saveError = ref<string | null>(null);
 const pendingLeave = ref<{ section: SectionCode | null } | null>(null);
 
 const inCloud = computed(() => sectionCode.value === 'cloud');
+watch(inCloud, (cloud) => {
+  if (cloud) {
+    void loadCloudDisks();
+  }
+});
 
 function openRule(rule: ListedRule | null) {
   editing.value = rule;
@@ -153,14 +160,14 @@ async function saveRule(rule: BackupRule) {
       :acting="acting"
       :action-error="actionError"
       :empty-icon="sectionIcons[sectionCode]"
-      :can-add="!inCloud"
+      :can-add="!inCloud || Boolean(cloudDisks?.length)"
       @add="openRule(null)"
       @edit="openRule"
       @run="runOrStop"
       @switch="setEnabled"
       @delete="remove"
     >
-      <template v-if="inCloud" #notice>
+      <template v-if="inCloud && cloudDisks?.length === 0" #notice>
         <CloudDiskNotice />
       </template>
     </RuleList>

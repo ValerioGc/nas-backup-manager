@@ -57,7 +57,7 @@ function failure(
  */
 export function requiredFolders(section: SectionCode, sameDestination = false): FolderKind[] {
   if (section === 'cloud') {
-    return ['cloud'];
+    return ['origin', 'cloud'];
   }
   return section === 'rtl' && sameDestination ? ['origin'] : ['origin', 'destination'];
 }
@@ -363,6 +363,27 @@ export async function runBackupRule(id: string): Promise<void> {
 
 export async function stopBackupRule(id: string): Promise<void> {
   await send(ruleAddress(id, 'stop'), { method: 'POST' });
+}
+
+/** Whether a rule follows the changes of its origin instead of a schedule. */
+export function isRealTime(rule: Pick<BackupRule, 'type' | 'schedule'>): boolean {
+  return rule.type === 'rtl' || (rule.type === 'cloud' && rule.schedule === null);
+}
+
+/** Splits `/<cloud disk id>/Backup/Photos` into the disk and the folder in it. */
+export function cloudTarget(path: string | null): { disk: string; folder: string } {
+  const [disk = '', ...folder] = path?.split('/').slice(1) ?? [];
+  return { disk, folder: folder.join('/') };
+}
+
+/** The path of a folder of a cloud disk, null until both are there and the folder is valid. */
+export function cloudPath(disk: string, folder: string): string | null {
+  const parts = folder
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const valid = parts.length > 0 && parts.every((part) => part !== '.' && part !== '..');
+  return disk && valid ? `/${disk}/${parts.join('/')}` : null;
 }
 
 /** Whether rules can encrypt their copies, false when the backend cannot tell. */

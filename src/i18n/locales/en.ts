@@ -79,6 +79,10 @@ export const en = {
     pickerError: 'Unable to open the folder picker.',
   },
   cloudDisks: {
+    missing: 'Disk no longer connected',
+    disk: 'Cloud disk',
+    folder: 'Folder on the cloud disk',
+    folderPlaceholder: 'For example Backup/Photos',
     noneTitle: 'No cloud disk configured',
     noneDescription:
       'Cloud backups are saved on a cloud disk, configured in the Cloud disks section of the Disks app.',
@@ -89,6 +93,7 @@ export const en = {
     mirror: 'Mirror, the destination follows the source',
     mirrorHint:
       'Files removed from the source are removed from the destination too. Files already there and files excluded by the filters are never deleted.',
+    mirrorCloudHint: 'Files removed from the origin are moved to the trash of the cloud service.',
     copyOnly: 'Copy only, no file is deleted',
     conflictTitle: 'Duplicate file handling',
     conflictLabel: 'When a file with the same name already exists',
@@ -100,6 +105,7 @@ export const en = {
     verifyArchivedFiles: 'Verify archived files when the backup finishes',
   },
   schedule: {
+    realTimeHint: 'Files are uploaded a few minutes after each change, without a schedule.',
     frequency: 'Frequency',
     frequencyLabel: 'Run the rule',
     daily: 'Every day',
@@ -135,6 +141,9 @@ export const en = {
     encryptWithArchive: 'Not available together with an archive.',
     encryptInPlace: 'Not available for a rule that works in the source folder.',
     archiveWithEncrypt: 'Not available together with encryption.',
+    archiveInCloud: 'Not available for a cloud backup, which uploads the files one by one.',
+    cloudReadable:
+      'Without encryption the files are readable by anyone with access to the cloud account.',
     notSaved: 'Operations are saved together with the rule.',
   },
   operationModals: {
@@ -209,7 +218,6 @@ export const en = {
   },
   stepLabels: {
     folders: 'Folders',
-    cloudFolder: 'Cloud folder',
     schedule: 'Schedule',
     filtering: 'Source filters',
     operations: 'File operations',

@@ -7,7 +7,7 @@ import { useDateTime } from '@/composables/useDateTime';
 import CommonList from '@/components/common/CommonList.vue';
 import DeleteRuleDialog from '@/components/rules/DeleteRuleDialog.vue';
 import RuleRunStatus from '@/components/rules/RuleRunStatus.vue';
-import { hasOwnKey } from '@/services/backupRules';
+import { hasOwnKey, isRealTime } from '@/services/backupRules';
 import type { ListColumn, ListedRule, SectionCode } from '@/types/backup';
 
 import editIcon from '@/assets/icons/edit.svg?url';
@@ -49,7 +49,7 @@ function nextRun(rule: ListedRule): string {
   if (!rule.enabled) {
     return t.value.ruleOff;
   }
-  if (rule.type === 'rtl') {
+  if (isRealTime(rule)) {
     return t.value.realTime;
   }
   return rule.nextRunAt === null ? '-' : dateTime(rule.nextRunAt);
@@ -125,7 +125,7 @@ function confirmDelete(keyPassword = '') {
       >
         {{ schedule }}
       </span>
-      <template v-else>-</template>
+      <template v-else>{{ isRealTime(rule) ? t.realTime : '-' }}</template>
     </template>
 
     <template #cell_lastRun="{ row: { rule } }">
@@ -135,7 +135,6 @@ function confirmDelete(keyPassword = '') {
     <template #actions="{ row: { rule } }">
       <div class="rule_actions">
         <button
-          v-if="section !== 'cloud'"
           type="button"
           class="app_button app_button--icon"
           :disabled="busy(rule)"

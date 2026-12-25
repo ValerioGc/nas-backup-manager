@@ -7,7 +7,7 @@ import arrowRight from '@/assets/icons/arrow-right.svg?url';
 import { messages, setLocale } from '@/i18n';
 import { requestPowerSchedule } from '@/services/nasShell';
 import type { BackupRule, SectionCode } from '@/types/backup';
-import { answerPickers, chooseFolders } from '../../helpers/folders';
+import { answerCloudDisks, answerPickers, chooseFolders } from '../../helpers/folders';
 import { answerPowerSchedule, chooseSchedule } from '../../helpers/schedule';
 
 const saved: BackupRule[] = [];
@@ -43,7 +43,7 @@ afterEach(() => {
 
 it.each<[SectionCode, string, number]>([
   ['scheduled', messages.en.stepLabels.folders, 5],
-  ['cloud', messages.en.stepLabels.cloudFolder, 5],
+  ['cloud', messages.en.stepLabels.folders, 5],
   ['rtl', messages.en.stepLabels.folders, 4],
 ])('shows the first step for the %s section', (section, firstStep, steps) => {
   setLocale('en');
@@ -95,14 +95,83 @@ it('keeps filters across steps and saves them with the selected section', async 
   });
 });
 
-it('keeps a cloud rule on its first step while there is no cloud disk', async () => {
+/** Fills the first step of a cloud rule and gives the button of the footer with a label. */
+async function startCloudRule() {
   setLocale('en');
+  answerCloudDisks([{ id: 'c-1', name: 'Drive', connected: true }]);
   const wrapper = mount(CommonRuleView, { props: { section: 'cloud' } });
-  await chooseFolders(wrapper);
+  await flushPromises();
+  const footerButton = (label: string) =>
+    wrapper.findAll('footer button').find((button) => button.text() === label)!;
+  await wrapper.get('[data-testid="rule_name"]').setValue('Rule');
+  await wrapper.get('.folder_card button').trigger('click');
+  await flushPromises();
+  return { wrapper, footerButton };
+}
 
-  expect(wrapper.find('[data-testid="cloud_disk_notice"]').exists()).toBe(true);
-  const next = wrapper.findAll('footer button').find((button) => button.text() === 'Next')!;
-  expect(next.attributes('disabled')).toBeDefined();
+it('saves a cloud rule that follows the changes, encrypted from the start', async () => {
+  const { wrapper, footerButton } = await startCloudRule();
+  expect(footerButton('Next').attributes('disabled')).toBeDefined();
+  await wrapper.get('[data-testid="cloud_folder"]').setValue('Backup');
+  await footerButton('Next').trigger('click');
+  await flushPromises();
+
+  expect(footerButton('Next').attributes('disabled')).toBeDefined();
+  await wrapper.get('[data-testid="cloud_real_time"]').setValue(true);
+  expect(wrapper.find('[data-testid="schedule_time"]').exists()).toBe(false);
+  await footerButton('Next').trigger('click');
+  await footerButton('Next').trigger('click');
+  await flushPromises();
+  expect(wrapper.get('[data-testid="operation_encrypt"]').attributes('aria-pressed')).toBe('true');
+  expect(wrapper.get('[data-testid="operation_archive"]').attributes('disabled')).toBeDefined();
+  expect(wrapper.find('[data-testid="cloud_readable"]').exists()).toBe(false);
+  await footerButton('Next').trigger('click');
+  expect(wrapper.text()).toContain(messages.en.destinationOptions.mirrorCloudHint);
+  expect(wrapper.find('select').exists()).toBe(false);
+  await footerButton('Save').trigger('click');
+
+  expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
+    type: 'cloud',
+    folders: { origin: '/Folder 1', destination: null, cloud: '/c-1/Backup' },
+    schedule: null,
+    operations: ['encrypt'],
+    operationConfigurations: { encrypt: { lock: 'default', key: null } },
+    duplicateResolution: null,
+  });
+});
+
+it('saves a cloud rule with a schedule and says what leaving out the encryption means', async () => {
+  const { wrapper, footerButton } = await startCloudRule();
+  await wrapper.get('[data-testid="cloud_folder"]').setValue('Backup');
+  await footerButton('Next').trigger('click');
+  await chooseSchedule(wrapper);
+  await footerButton('Next').trigger('click');
+  await footerButton('Next').trigger('click');
+  await flushPromises();
+  await wrapper.get('[data-testid="operation_encrypt"]').trigger('click');
+  await wrapper
+    .findAll('form button')
+    .find((button) => button.text() === messages.en.cancel)!
+    .trigger('click');
+  expect(wrapper.get('[data-testid="cloud_readable"]').text()).toBe(
+    messages.en.fileOperations.cloudReadable,
+  );
+  await footerButton('Next').trigger('click');
+  await footerButton('Save').trigger('click');
+
+  expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
+    schedule: { frequency: 'daily', time: '02:00' },
+    operations: [],
+    operationConfigurations: { encrypt: null },
+  });
+});
+
+it('does not take the encryption of a new cloud rule for a change', async () => {
+  setLocale('en');
+  answerCloudDisks([]);
+  const wrapper = mount(CommonRuleView, { props: { section: 'cloud' } });
+  await flushPromises();
+  expect(wrapper.emitted('dirty-change')?.at(-1)).toEqual([false]);
 });
 
 it('goes past the folders only once they are chosen and saves them with the rule', async () => {

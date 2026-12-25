@@ -2,15 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import OriginDestinationStep from '@/components/rules/steps/OriginDestinationStep.vue';
 import { messages, setLocale } from '@/i18n';
-import { openNasApp, pickNasFolder } from '@/services/nasShell';
+import { pickNasFolder } from '@/services/nasShell';
 import type { RuleFolders, SectionCode } from '@/types/backup';
-import { answerPickers } from '../../helpers/folders';
+import { answerCloudDisks, answerPickers } from '../../helpers/folders';
 import { forgetVolumeNames } from '@/composables/useVolumeNames';
 
 vi.mock('@/services/nasShell', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/nasShell')>()),
   pickNasFolder: vi.fn(),
-  openNasApp: vi.fn(),
 }));
 
 const empty: RuleFolders = { origin: null, destination: null, cloud: null };
@@ -102,18 +101,43 @@ it('keeps the folder when the picker is cancelled and says when it cannot open',
   expect(wrapper.get('.folder_path').text()).toBe('/Backup');
 });
 
-it('sends the cloud backups to the cloud disks of the disk manager', async () => {
+it('asks a cloud backup for its origin, its disk and a folder on it', async () => {
+  answerCloudDisks([
+    { id: 'c-1', name: 'Drive', connected: true },
+    { id: 'c-2', name: 'Work', connected: true },
+  ]);
   const wrapper = mountStep('cloud');
+  await flushPromises();
 
-  expect(wrapper.find('.folder_card button:not([data-testid="cloud_disks_open"])').exists()).toBe(
-    false,
-  );
-  expect(wrapper.get('[data-testid="cloud_disk_notice"]').text()).toContain(
-    messages.en.cloudDisks.noneTitle,
-  );
-  await wrapper.get('[data-testid="cloud_disks_open"]').trigger('click');
-  expect(openNasApp).toHaveBeenCalledWith('nas-disk-manager', '?kind=cloud');
-  expect(pickNasFolder).not.toHaveBeenCalled();
+  expect(wrapper.findAll('.folder_card h4').map((label) => label.text())).toEqual([
+    messages.en.folders.origin,
+    messages.en.folders.cloud,
+  ]);
+  const disk = wrapper.get('[data-testid="cloud_disk"]');
+  expect(disk.findAll('option').map((option) => option.text())).toEqual(['Drive', 'Work']);
+  expect(disk.element).toHaveProperty('value', 'c-1');
+
+  const cloud = () => (wrapper.props('folders') as RuleFolders).cloud;
+  await wrapper.get('[data-testid="cloud_folder"]').setValue('Backup/Photos');
+  expect(cloud()).toBe('/c-1/Backup/Photos');
+  await disk.setValue('c-2');
+  expect(cloud()).toBe('/c-2/Backup/Photos');
+  await wrapper.get('[data-testid="cloud_folder"]').setValue('  ');
+  expect(cloud()).toBeNull();
+  vi.unstubAllGlobals();
+});
+
+it('keeps the disk of a saved rule when it is no longer connected', async () => {
+  answerCloudDisks([{ id: 'c-1', name: 'Drive', connected: true }]);
+  const saved = { ...empty, origin: '/Photos', cloud: '/c-9/Backup' };
+  const wrapper = mountStep('cloud', saved);
+  await flushPromises();
+
+  const disk = wrapper.get('[data-testid="cloud_disk"]');
+  expect(disk.element).toHaveProperty('value', 'c-9');
+  expect(disk.findAll('option').at(-1)!.text()).toBe(messages.en.cloudDisks.missing);
+  expect(wrapper.props('folders')).toEqual(saved);
+  vi.unstubAllGlobals();
 });
 
 it('shows a folder by the name of its disk, not by its id', async () => {

@@ -15,7 +15,7 @@ import {
 } from '@/services/backupRules';
 import { openNasApp } from '@/services/nasShell';
 import type { ListedRule, SectionCode } from '@/types/backup';
-import { answerPickers, chooseFolders } from '@/tests/component/helpers/folders';
+import { answerCloudDisks, answerPickers, chooseFolders } from '@/tests/component/helpers/folders';
 import { answerPowerSchedule, chooseSchedule } from '@/tests/component/helpers/schedule';
 
 const icons: Record<SectionCode, string> = {
@@ -51,6 +51,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   setLocale('it');
 });
 
@@ -190,7 +191,9 @@ it('points the Cloud page to the cloud disks of the disk manager', async () => {
   const section = (name: SectionCode) =>
     wrapper!.findAll('nav button').find((item) => item.text() === messages.en.sections[name])!;
 
+  answerCloudDisks([]);
   await section('cloud').trigger('click');
+  await flushPromises();
   expect(wrapper.get('[data-testid="cloud_disk_notice"]').text()).toContain(
     messages.en.cloudDisks.noneTitle,
   );
@@ -201,6 +204,32 @@ it('points the Cloud page to the cloud disks of the disk manager', async () => {
   await section('scheduled').trigger('click');
   expect(wrapper.find('[data-testid="cloud_disk_notice"]').exists()).toBe(false);
   expect(wrapper.find('[data-testid="rule_add"]').exists()).toBe(true);
+});
+
+it('adds and runs cloud rules once there is a cloud disk', async () => {
+  answerCloudDisks([{ id: 'c-1', name: 'Drive', connected: true }]);
+  vi.mocked(fetchBackupRules).mockResolvedValue([
+    listed({
+      type: 'cloud',
+      schedule: null,
+      folders: { origin: '/Photos', destination: null, cloud: '/c-1/Backup' },
+    }),
+  ]);
+  wrapper = mount(App);
+  await flushPromises();
+  await wrapper
+    .findAll('nav button')
+    .find((item) => item.text() === messages.en.sections.cloud)!
+    .trigger('click');
+  await flushPromises();
+
+  expect(wrapper.find('[data-testid="cloud_disk_notice"]').exists()).toBe(false);
+  const cells = wrapper.findAll('tbody td').map((cell) => cell.text());
+  expect([cells[1], cells[4]]).toEqual([messages.en.realTime, messages.en.realTime]);
+  await wrapper.get('[data-testid="rule_run_photos"]').trigger('click');
+  expect(runBackupRule).toHaveBeenCalledWith('photos');
+  await wrapper.get('[data-testid="rule_add"]').trigger('click');
+  expect(wrapper.get('.rule h2').text()).toBe(messages.en.modalTitles.cloud);
 });
 
 function listed(changes: Partial<ListedRule> = {}): ListedRule {

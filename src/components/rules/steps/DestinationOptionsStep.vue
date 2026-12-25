@@ -4,8 +4,11 @@ import { useI18n } from '@/i18n';
 import { NasSwitch } from '@valeriogc/nas-base-app';
 import type { DuplicateResolution, SyncMode } from '@/types/backup';
 
-/** `inPlace` marks a rule that writes into its origin, where a mirror makes no sense. */
-defineProps<{ inPlace?: boolean }>();
+/**
+ * `inPlace` marks a rule that writes into its origin, where a mirror makes no sense. `cloud` marks
+ * one whose folder holds only its own copies, each compared once uploaded.
+ */
+defineProps<{ inPlace?: boolean; cloud?: boolean }>();
 
 const { t } = useI18n();
 
@@ -32,7 +35,9 @@ const syncMode = defineModel<SyncMode>('syncMode', { default: 'mirror' });
         />
         <span>
           {{ t.destinationOptions.mirror }}
-          <small class="option_hint">{{ t.destinationOptions.mirrorHint }}</small>
+          <small class="option_hint">{{
+            cloud ? t.destinationOptions.mirrorCloudHint : t.destinationOptions.mirrorHint
+          }}</small>
         </span>
       </label>
       <label>
@@ -47,7 +52,7 @@ const syncMode = defineModel<SyncMode>('syncMode', { default: 'mirror' });
       </label>
     </fieldset>
 
-    <fieldset class="destination_group">
+    <fieldset v-if="!cloud" class="destination_group">
       <legend>{{ t.destinationOptions.conflictTitle }}</legend>
       <label class="destination_label" for="duplicate-resolution">
         {{ t.destinationOptions.conflictLabel }}
@@ -60,7 +65,7 @@ const syncMode = defineModel<SyncMode>('syncMode', { default: 'mirror' });
       </label>
     </fieldset>
 
-    <fieldset class="destination_group">
+    <fieldset v-if="!cloud" class="destination_group">
       <legend>{{ t.destinationOptions.finalOptions }}</legend>
       <NasSwitch
         v-model="verifyArchivedFiles"

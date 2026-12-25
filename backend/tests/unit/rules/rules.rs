@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{fake_engine, state, state_with, Engine, Scratch, RULE_PASSWORD};
+use crate::test_support::{fake_engine, state, state_with, Engine, Scratch, DISK, RULE_PASSWORD};
 
 fn daily_at(time: &str) -> Option<RuleSchedule> {
     Some(RuleSchedule {
@@ -31,6 +31,19 @@ pub fn scheduled_rule(id: &str) -> BackupRule {
         operation_configurations: FileOperationConfigurations::default(),
         duplicate_resolution: Some(DuplicateResolution::Overwrite),
         verify_archived_files: false,
+    }
+}
+
+pub fn cloud_rule(id: &str, folder: &str) -> BackupRule {
+    BackupRule {
+        rule_type: "cloud".to_owned(),
+        folders: RuleFolders {
+            origin: Some("/Photos".to_owned()),
+            destination: None,
+            cloud: Some(format!("/{DISK}/{folder}")),
+        },
+        duplicate_resolution: None,
+        ..scheduled_rule(id)
     }
 }
 
@@ -410,7 +423,7 @@ async fn a_running_rule_is_neither_edited_nor_removed_until_it_stops() {
 }
 
 #[test]
-fn asks_a_schedule_of_scheduled_and_cloud_rules_only() {
+fn asks_a_schedule_of_scheduled_rules_and_lets_cloud_rules_choose() {
     let unscheduled = BackupRule {
         schedule: None,
         ..scheduled_rule("rule")
@@ -428,6 +441,13 @@ fn asks_a_schedule_of_scheduled_and_cloud_rules_only() {
     })
     .is_err());
     assert!(validate_schedule("cloud", daily_at("2:00").as_ref()).is_err());
+    let live = BackupRule {
+        schedule: None,
+        ..cloud_rule("cloud", "Photos")
+    };
+    assert!(validate_rule(&live).is_ok() && live.is_real_time());
+    assert!(!cloud_rule("cloud", "Photos").is_real_time());
+    assert!(!unscheduled.is_real_time());
 }
 
 #[test]
@@ -615,7 +635,7 @@ fn requires_the_folders_of_each_backup_type_apart_from_each_other() {
     ));
     assert!(ok(
         "cloud",
-        folders(None, None, Some("/mnt/share")),
+        folders(Some("/Photos"), None, Some("/c-0123456789ab/Photos")),
         SyncMode::Mirror
     ));
     assert!(ok(
@@ -662,7 +682,21 @@ fn requires_the_folders_of_each_backup_type_apart_from_each_other() {
         ),
         (
             "cloud",
-            folders(Some("/Photos"), None, Some("/mnt/share")),
+            folders(Some("/Photos"), None, Some("/c-0123456789ab/")),
+            SyncMode::Mirror,
+        ),
+        (
+            "cloud",
+            folders(None, None, Some("/c-0123456789ab/Photos")),
+            SyncMode::Mirror,
+        ),
+        (
+            "cloud",
+            folders(
+                Some("/Photos"),
+                Some("/Backup/p"),
+                Some("/c-0123456789ab/a"),
+            ),
             SyncMode::Mirror,
         ),
     ] {
@@ -671,6 +705,40 @@ fn requires_the_folders_of_each_backup_type_apart_from_each_other() {
             "{rule_type} {folders:?} {mode:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_cloud_folder_belongs_to_one_rule() {
+    let state = state().await;
+    let create = |rule| create_rule(State(state.clone()), Json(rule));
+    let _ = create(cloud_rule("one", "Backup/photos"))
+        .await
+        .expect("created");
+    for folder in ["Backup/photos", "Backup", "Backup/photos/2026"] {
+        let refused = create(cloud_rule("two", folder)).await.expect_err(folder);
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+    }
+    let _ = create(cloud_rule("two", "Backup/photos 2"))
+        .await
+        .expect("created");
+    let one = cloud_rule("one", "Backup/photos");
+    assert!(
+        update_rule(State(state.clone()), UrlPath("one".to_owned()), Json(one))
+            .await
+            .is_ok()
+    );
+
+    let archived = BackupRule {
+        operations: vec![FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(archive()),
+            ..FileOperationConfigurations::default()
+        },
+        ..cloud_rule("three", "Other")
+    };
+    assert!(validate_rule(&archived).is_err());
+    assert_eq!(cloud_target("/c-1/a/b/"), Some(("c-1", "a/b")));
+    assert_eq!(cloud_target("//a"), None);
 }
 
 #[test]

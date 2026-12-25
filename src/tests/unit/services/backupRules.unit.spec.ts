@@ -13,6 +13,9 @@ import {
   scheduleComplete,
   stopBackupRule,
   switchBackupRule,
+  cloudPath,
+  cloudTarget,
+  isRealTime,
 } from '@/services/backupRules';
 import type { BackupRule, ListedRule, OriginFilterRule, RuleSchedule } from '@/types/backup';
 
@@ -166,7 +169,30 @@ it('asks each kind of backup for its folders', () => {
   expect(requiredFolders('scheduled')).toEqual(['origin', 'destination']);
   expect(requiredFolders('rtl')).toEqual(['origin', 'destination']);
   expect(requiredFolders('rtl', true)).toEqual(['origin']);
-  expect(requiredFolders('cloud')).toEqual(['cloud']);
+  expect(requiredFolders('cloud')).toEqual(['origin', 'cloud']);
+});
+
+it('tells the rules that follow the changes from the scheduled ones', () => {
+  const schedule: RuleSchedule = {
+    frequency: 'daily',
+    time: '02:00',
+    weekday: null,
+    day: null,
+    month: null,
+  };
+  expect(isRealTime({ type: 'rtl', schedule: null })).toBe(true);
+  expect(isRealTime({ type: 'cloud', schedule: null })).toBe(true);
+  expect(isRealTime({ type: 'cloud', schedule })).toBe(false);
+  expect(isRealTime({ type: 'scheduled', schedule: null })).toBe(false);
+});
+
+it('reads and writes the folder of a cloud disk', () => {
+  expect(cloudTarget('/c-1/Backup/Photos')).toEqual({ disk: 'c-1', folder: 'Backup/Photos' });
+  expect(cloudTarget(null)).toEqual({ disk: '', folder: '' });
+  expect(cloudPath('c-1', ' /Backup//Photos/ ')).toBe('/c-1/Backup/Photos');
+  expect(cloudPath('c-1', ' / ')).toBeNull();
+  expect(cloudPath('c-1', 'Backup/../x')).toBeNull();
+  expect(cloudPath('', 'Backup')).toBeNull();
 });
 
 it('checks the filters as the backend does', () => {

@@ -80,6 +80,10 @@ export const it = {
     pickerError: 'Impossibile aprire il selettore delle cartelle.',
   },
   cloudDisks: {
+    missing: 'Disco non più collegato',
+    disk: 'Disco cloud',
+    folder: 'Cartella nel disco cloud',
+    folderPlaceholder: 'Per esempio Backup/Foto',
     noneTitle: 'Nessun disco cloud configurato',
     noneDescription:
       'I backup cloud vengono salvati su un disco cloud, configurabile nella sezione Dischi cloud dell’app Dischi.',
@@ -90,6 +94,7 @@ export const it = {
     mirror: 'Mirror, la destinazione segue l’origine',
     mirrorHint:
       'I file rimossi dall’origine vengono rimossi anche dalla destinazione. I file già presenti e quelli esclusi dai filtri non vengono mai eliminati.',
+    mirrorCloudHint: 'I file rimossi dall’origine vengono spostati nel cestino del servizio cloud.',
     copyOnly: 'Solo copia, nessun file viene eliminato',
     conflictTitle: 'Gestione dei file duplicati',
     conflictLabel: 'Quando esiste già un file con lo stesso nome',
@@ -101,6 +106,8 @@ export const it = {
     verifyArchivedFiles: 'Verifica i file archiviati al termine del backup',
   },
   schedule: {
+    realTimeHint:
+      'I file vengono caricati pochi minuti dopo ogni modifica, senza un orario di esecuzione.',
     frequency: 'Frequenza',
     frequencyLabel: 'Esegui la regola',
     daily: 'Ogni giorno',
@@ -139,6 +146,9 @@ export const it = {
     encryptWithArchive: 'Non disponibile insieme a un archivio.',
     encryptInPlace: 'Non disponibile per una regola che agisce nella cartella origine.',
     archiveWithEncrypt: 'Non disponibile insieme alla cifratura.',
+    archiveInCloud: 'Non disponibile per un backup cloud, i file vengono caricati uno per uno.',
+    cloudReadable:
+      'Senza cifratura i file sono leggibili da chi accede all’account del servizio cloud.',
     notSaved: 'Le operazioni vengono salvate insieme alla regola.',
   },
   operationModals: {
@@ -213,7 +223,6 @@ export const it = {
   },
   stepLabels: {
     folders: 'Cartelle',
-    cloudFolder: 'Cartella cloud',
     schedule: 'Pianificazione',
     filtering: 'Filtri di origine',
     operations: 'Operazioni sui file',

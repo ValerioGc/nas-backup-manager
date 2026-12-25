@@ -119,7 +119,7 @@ async fn scheduled(runner: &Runner) -> Vec<(String, RuleSchedule)> {
     match rules::load_all(runner.database(), runner.cipher()).await {
         Ok(rules) => rules
             .into_iter()
-            .filter(|(stored, _)| stored.rule.enabled && stored.rule.rule_type == "scheduled")
+            .filter(|(stored, _)| stored.rule.enabled)
             .filter_map(|(stored, _)| {
                 stored
                     .rule
@@ -138,7 +138,7 @@ pub async fn refresh(runner: &Runner, id: &str) {
         .ok()
         .flatten()
         .map(|stored| stored.rule)
-        .filter(|rule| rule.enabled && rule.rule_type == "scheduled")
+        .filter(|rule| rule.enabled)
         .and_then(|rule| rule.schedule);
     let next = match schedule {
         Some(schedule) => next_elapse(&calendar(&schedule)).await,
@@ -198,11 +198,7 @@ async fn catch_up(runner: &Arc<Runner>, now: i64) {
     };
     for (stored, last) in rules {
         let rule = &stored.rule;
-        let Some(schedule) = rule
-            .schedule
-            .as_ref()
-            .filter(|_| rule.enabled && rule.rule_type == "scheduled")
-        else {
+        let Some(schedule) = rule.schedule.as_ref().filter(|_| rule.enabled) else {
             continue;
         };
         let Some(since) = last

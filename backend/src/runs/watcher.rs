@@ -4,11 +4,11 @@
 use crate::{
     files::{
         archive,
-        sync::{self, TEMPORARY},
         trash::TRASH,
+        walk::{self, TEMPORARY},
     },
     rules,
-    runs::runner::Runner,
+    runs::runner::{Runner, TRY_AGAIN},
 };
 use notify::{
     event::{EventKind, Flag},
@@ -30,6 +30,12 @@ const SETTLE: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const SETTLE: Duration = Duration::from_millis(300);
 const LONGEST: Duration = Duration::from_secs(60);
+/// The same for a rule that copies to a cloud disk, where few uploads are better than many.
+#[cfg(not(test))]
+const CLOUD_SETTLE: Duration = Duration::from_secs(2 * 60);
+#[cfg(test)]
+const CLOUD_SETTLE: Duration = SETTLE;
+const CLOUD_LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -41,6 +47,7 @@ const QUEUE: usize = 8192;
 struct Watched {
     origin: String,
     own: Option<String>,
+    cloud: bool,
 }
 
 enum Change {
@@ -55,7 +62,7 @@ async fn wanted(runner: &Runner) -> HashMap<String, Watched> {
     rules
         .into_iter()
         .map(|(stored, _)| stored.rule)
-        .filter(|rule| rule.enabled && rule.rule_type == "rtl")
+        .filter(|rule| rule.enabled && rule.is_real_time())
         .filter_map(|rule| {
             let own = rule
                 .same_destination
@@ -71,6 +78,7 @@ async fn wanted(runner: &Runner) -> HashMap<String, Watched> {
                 Watched {
                     origin: rule.folders.origin?,
                     own,
+                    cloud: rule.folders.cloud.is_some(),
                 },
             ))
         })
@@ -146,14 +154,28 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
         eprintln!("<4>{id} cannot watch {}: {reason}", origin.display());
     }
     // Full run first, for changes made while nobody watched.
-    Runner::run_and_wait(&runner, &id, None).await;
+    let mut again = Runner::run_and_wait(&runner, &id, None).await;
     let Ok(_watcher) = watcher else {
         loop {
             tokio::time::sleep(POLL).await;
             Runner::run_and_wait(&runner, &id, None).await;
         }
     };
-    while let Some(first) = changes.recv().await {
+    let (settle, longest) = if watched.cloud {
+        (CLOUD_SETTLE, CLOUD_LONGEST)
+    } else {
+        (SETTLE, LONGEST)
+    };
+    loop {
+        // A run the cloud disk stopped starts over on the whole origin, changes included.
+        while again {
+            tokio::time::sleep(TRY_AGAIN).await;
+            while changes.try_recv().is_ok() {}
+            again = Runner::run_and_wait(&runner, &id, None).await;
+        }
+        let Some(first) = changes.recv().await else {
+            return;
+        };
         let mut paths: HashSet<String> = HashSet::new();
         let mut everything = false;
         let mut take = |change: Change| match change {
@@ -161,10 +183,10 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
             Change::Everything => everything = true,
         };
         take(first);
-        let deadline = Instant::now() + LONGEST;
+        let deadline = Instant::now() + longest;
         loop {
-            let settle = (Instant::now() + SETTLE).min(deadline);
-            match tokio::time::timeout_at(settle, changes.recv()).await {
+            let quiet = (Instant::now() + settle).min(deadline);
+            match tokio::time::timeout_at(quiet, changes.recv()).await {
                 Ok(Some(change)) => take(change),
                 Ok(None) => return,
                 Err(_) => break,
@@ -172,7 +194,7 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
         }
         everything |= overflowed.swap(false, Ordering::Relaxed);
         let changed = (!everything).then(|| paths.into_iter().collect());
-        Runner::run_and_wait(&runner, &id, changed).await;
+        again = Runner::run_and_wait(&runner, &id, changed).await;
     }
 }
 
@@ -194,7 +216,7 @@ async fn watch(
                 let paths: Vec<String> = event
                     .paths
                     .iter()
-                    .filter_map(|path| sync::relative_to(&root, path))
+                    .filter_map(|path| walk::relative_to(&root, path))
                     .filter(|relative| !ignored(relative, own.as_deref()))
                     .collect();
                 if paths.is_empty() {

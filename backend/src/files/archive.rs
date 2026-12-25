@@ -3,7 +3,10 @@
 //! command line.
 
 use crate::{
-    files::sync::{self, free_name, join, Stop, TEMPORARY},
+    files::{
+        sync::free_name,
+        walk::{join, list, Stop, TEMPORARY},
+    },
     rules::{
         filters::Filters, rename, ArchiveConfiguration, BatchRenameConfiguration,
         DuplicateResolution,
@@ -94,8 +97,8 @@ pub fn link(
         if cancel.load(Ordering::Relaxed) {
             return Err(Stop::Interrupted);
         }
-        let entries = sync::list(&origin.join(&folder))
-            .map_err(|error| failed(&origin.join(&folder), error))?;
+        let entries =
+            list(&origin.join(&folder)).map_err(|error| failed(&origin.join(&folder), error))?;
         for entry in entries {
             if folder.is_empty() && same_folder && is_own(&entry.name, archive) {
                 continue;

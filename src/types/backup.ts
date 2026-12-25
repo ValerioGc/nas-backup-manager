@@ -26,7 +26,7 @@ export type NewBackupRule = {
 export type ScheduleFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 /**
- * Schedule of a scheduled or cloud rule at an `HH:MM` NAS local time. `weekday`, 1 for Monday to
+ * Schedule of a scheduled rule, or of a cloud one that does not follow the changes, at an `HH:MM` NAS local time. `weekday`, 1 for Monday to
  * 7 for Sunday, belongs to weekly rules, `day` to monthly and yearly ones and `month`, 1 to 12, to
  * yearly ones. Fields the frequency does not use are null.
  */
@@ -78,6 +78,8 @@ export type StepId = 'folders' | 'schedule' | 'filtering' | 'operations' | 'dest
 /** Rule as the form edits it, always with a schedule to fill. */
 export type RuleForm = Omit<NewBackupRule, 'type' | 'enabled' | 'schedule'> & {
   schedule: RuleSchedule;
+  /** Whether a cloud rule follows the changes instead of its schedule. */
+  realTime: boolean;
 };
 
 export type BackupRule = NewBackupRule & {

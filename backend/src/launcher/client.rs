@@ -41,12 +41,27 @@ impl Launcher {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Answer, String> {
+        self.request_within(TIMEOUT, method, path, body).await
+    }
+
+    pub(super) async fn connect(&self) -> Result<UnixStream, String> {
         let socket = self.socket.as_ref().ok_or("no launcher socket")?;
+        UnixStream::connect(socket)
+            .await
+            .map_err(|error| format!("the launcher is not reachable: {error}"))
+    }
+
+    /// A request whose answer may take up to `limit`.
+    pub async fn request_within(
+        &self,
+        limit: Duration,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, String> {
         let body = body.map(Value::to_string).unwrap_or_default();
         let exchange = async {
-            let mut stream = UnixStream::connect(socket)
-                .await
-                .map_err(|error| format!("the launcher is not reachable: {error}"))?;
+            let mut stream = self.connect().await?;
             let request = format!(
                 "{method} {path} HTTP/1.1\r\nHost: nas\r\nConnection: close\r\n\
                  Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -56,14 +71,9 @@ impl Launcher {
                 .write_all(request.as_bytes())
                 .await
                 .map_err(|error| format!("the launcher did not take the request: {error}"))?;
-            let mut raw = Vec::new();
-            stream
-                .read_to_end(&mut raw)
-                .await
-                .map_err(|error| format!("the launcher did not answer: {error}"))?;
-            parse(&raw)
+            answer(&mut stream).await
         };
-        tokio::time::timeout(TIMEOUT, exchange)
+        tokio::time::timeout(limit, exchange)
             .await
             .map_err(|_| "the launcher did not answer in time".to_owned())?
     }
@@ -141,6 +151,15 @@ impl Launcher {
                 .any(|task| task["id"] == id && task["state"] == "cancelled")
         })
     }
+}
+
+pub(super) async fn answer(stream: &mut UnixStream) -> Result<Answer, String> {
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|error| format!("the launcher did not answer: {error}"))?;
+    parse(&raw)
 }
 
 /// Parses the status and body of a response, chunked or not.

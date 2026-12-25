@@ -4,11 +4,13 @@
 use crate::{
     files::{
         archive::{self, Archive},
+        cloud::{self, CloudCopy, Places, Sealing},
         storage::{self, Storage},
-        sync::{Progress, Sealer, Stop, Sync, TEMPORARY},
+        sync::{Sealer, Sync},
         trash::Trash,
+        walk::{Progress, Scope, Stop, TEMPORARY},
     },
-    launcher::{cipher::Lock, client::Launcher},
+    launcher::{cipher::Lock, client::Launcher, cloud::Refusal},
     rules::{
         self,
         filters::{self, Clock},
@@ -32,6 +34,12 @@ use std::{
 use tokio::sync::{Notify, Semaphore};
 
 const RUNS_AT_ONCE: usize = 2;
+/// Wait before a cloud rule tries again after the service or the connection was missing. It is
+/// shorter than the longest sleep of the scheduler, which would forget the time.
+#[cfg(not(test))]
+pub const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
+#[cfg(test)]
+pub const TRY_AGAIN: Duration = Duration::from_millis(300);
 /// Interval of progress reports and launcher stop checks.
 const REPORT: Duration = Duration::from_secs(3);
 /// Time given to runs to stop when the app shuts down.
@@ -72,6 +80,8 @@ pub struct Runner {
     seven_zip: String,
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     permits: Semaphore,
+    /// Uploads may take hours, so they never keep the copies on the disks waiting.
+    uploads: Semaphore,
     next: Mutex<HashMap<String, i64>>,
     schedule: Notify,
     watch: Notify,
@@ -94,6 +104,7 @@ impl Runner {
             seven_zip: std::env::var("NAS_BACKUP_7Z").unwrap_or_else(|_| "7z".to_owned()),
             active: Mutex::new(HashMap::new()),
             permits: Semaphore::new(RUNS_AT_ONCE),
+            uploads: Semaphore::new(1),
             next: Mutex::new(HashMap::new()),
             schedule: Notify::new(),
             watch: Notify::new(),
@@ -184,30 +195,26 @@ impl Runner {
     }
 
     pub async fn declare_background(&self) {
-        let needed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM backup_rules
-             WHERE enabled = 1 AND rule_type IN ('scheduled', 'rtl'))",
-        )
-        .fetch_one(&self.database)
-        .await
-        .unwrap_or(false);
+        let needed: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM backup_rules WHERE enabled = 1)")
+                .fetch_one(&self.database)
+                .await
+                .unwrap_or(false);
         self.launcher.background(needed).await;
     }
 
     /// Starts a run on the whole origin or, for a real-time rule, on the changed paths. It returns
-    /// at once while the run goes on in the background.
+    /// at once while the run goes on in the background, and its end tells whether a cloud rule has
+    /// to try again later.
     pub async fn start(
         this: &Arc<Self>,
         id: &str,
         changed: Option<Vec<String>>,
         by_hand: bool,
-    ) -> Result<tokio::task::JoinHandle<()>, ApiError> {
+    ) -> Result<tokio::task::JoinHandle<bool>, ApiError> {
         let stored = rules::load(&this.database, &this.cipher, id)
             .await?
             .ok_or_else(|| ApiError::not_found("No such rule."))?;
-        if stored.rule.rule_type == "cloud" {
-            return Err(ApiError::bad_request("Cloud backups do not run yet."));
-        }
         let cancel = {
             let mut active = this
                 .active
@@ -222,24 +229,33 @@ impl Runner {
         };
         let runner = Arc::clone(this);
         Ok(tokio::spawn(async move {
-            let id = stored.rule.id.clone();
-            runner.run(stored, changed, by_hand, &cancel).await;
+            let (id, scheduled) = (stored.rule.id.clone(), stored.rule.schedule.is_some());
+            let again = runner.run(stored, changed, by_hand, &cancel).await;
             if let Ok(mut active) = runner.active.lock() {
                 active.remove(&id);
             }
+            if again && scheduled && !by_hand {
+                let at = now_ms() + TRY_AGAIN.as_millis() as i64;
+                let next = runner.next_run(&id).map_or(at, |next| next.min(at));
+                runner.set_next(&id, Some(next));
+                runner.schedule.notify_one();
+            }
+            again
         }))
     }
 
-    /// Run started by the watcher. It waits for any manual run to end, then for its own.
-    pub async fn run_and_wait(this: &Arc<Self>, id: &str, changed: Option<Vec<String>>) {
+    /// Run started by the watcher. It waits for any manual run to end, then for its own, and tells
+    /// whether it has to try again later.
+    pub async fn run_and_wait(this: &Arc<Self>, id: &str, changed: Option<Vec<String>>) -> bool {
         while this.is_running(id) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         match Self::start(this, id, changed, false).await {
-            Ok(run) => {
-                let _ = run.await;
+            Ok(run) => run.await.unwrap_or(false),
+            Err(error) => {
+                eprintln!("<4>{id} did not run: {}", error.message);
+                false
             }
-            Err(error) => eprintln!("<4>{id} did not run: {}", error.message),
         }
     }
 
@@ -264,18 +280,25 @@ impl Runner {
         changed: Option<Vec<String>>,
         by_hand: bool,
         cancel: &Arc<AtomicBool>,
-    ) {
-        let _permit = self.permits.acquire().await;
+    ) -> bool {
         let rule = &stored.rule;
-        let task = format!(
-            "nas-backup-manager-{}-{}",
-            rule.id
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .take(64)
-                .collect::<String>(),
-            now_ms()
-        );
+        let cloud = rule.folders.cloud.as_deref();
+        let _permit = if cloud.is_some() {
+            self.uploads.acquire().await
+        } else {
+            self.permits.acquire().await
+        };
+        // Without a connection an automatic run ends here, with no operation shown as failed at
+        // every attempt.
+        if let Some((disk, _)) = cloud.and_then(rules::cloud_target).filter(|_| !by_hand) {
+            if let Err(refusal) = self.launcher.cloud_room(disk).await {
+                if refusal.passes() {
+                    self.close(rule, "failed", Some(&refusal.reason())).await;
+                    return true;
+                }
+            }
+        }
+        let task = format!("nas-backup-manager-{}-{}", plain_id(&rule.id), now_ms());
         let shown = self
             .launcher
             .start_task(&task, &format!("Backup: {}", rule.name))
@@ -301,9 +324,16 @@ impl Runner {
             })
         });
 
-        let outcome = self
-            .work(&stored, changed, by_hand, cancel, &progress)
-            .await;
+        let outcome = match cloud {
+            Some(folder) => {
+                self.upload(&stored, folder, changed, by_hand, cancel, &progress)
+                    .await
+            }
+            None => {
+                self.work(&stored, changed, by_hand, cancel, &progress)
+                    .await
+            }
+        };
         if let Some(reporter) = reporter {
             reporter.abort();
         }
@@ -339,13 +369,19 @@ impl Runner {
                 )
                 .await;
         }
+        self.close(rule, status, message.as_deref()).await;
+        progress.again.load(Ordering::Relaxed)
+    }
+
+    /// Saves the outcome of a run.
+    async fn close(&self, rule: &rules::BackupRule, status: &str, message: Option<&str>) {
         let saved = sqlx::query(
             "UPDATE backup_rules SET last_run_at = ?, last_run_status = ?, last_run_message = ?
              WHERE id = ?",
         )
         .bind(now_ms())
         .bind(status)
-        .bind(&message)
+        .bind(message)
         .bind(&rule.id)
         .execute(&self.database)
         .await;
@@ -365,12 +401,7 @@ impl Runner {
         let rule = &stored.rule;
         let lock = self.encryption(rule).await?;
         let storage = self.storage().map_err(Stop::Failed)?;
-        let origin_path = rule
-            .folders
-            .origin
-            .as_deref()
-            .ok_or_else(|| Stop::Failed("the rule has no origin".to_owned()))?;
-        let origin = storage.resolve(origin_path, false).map_err(Stop::Failed)?;
+        let origin = origin_of(rule, &storage)?;
         let destination = if rule.same_destination {
             origin.clone()
         } else {
@@ -440,11 +471,7 @@ impl Runner {
 
         // Network disks have no NAS trash, so removed copies are deleted.
         let trash = (!destination.network).then(|| Trash::new(destination.volume.clone()));
-        let removable = if by_hand {
-            u64::MAX
-        } else {
-            removable(self.copies(&rule.id).await?)
-        };
+        let removable = self.removable(&rule.id, by_hand).await?;
         let sealer = lock.map(|lock| Sealer::new(&self.launcher, lock));
         let sync = Sync {
             db: &self.database,
@@ -471,6 +498,113 @@ impl Runner {
             }
         }
         outcome
+    }
+
+    /// Copies a rule to its folder of a cloud disk.
+    async fn upload(
+        &self,
+        stored: &StoredRule,
+        folder: &str,
+        changed: Option<Vec<String>>,
+        by_hand: bool,
+        cancel: &Arc<AtomicBool>,
+        progress: &Progress,
+    ) -> Result<(), Stop> {
+        let rule = &stored.rule;
+        let (disk, folder) = rules::cloud_target(folder)
+            .ok_or_else(|| Stop::Failed("the rule names no cloud disk".to_owned()))?;
+        let lock = self.encryption(rule).await?;
+        let storage = self.storage().map_err(Stop::Failed)?;
+        let origin = origin_of(rule, &storage)?;
+        let clock = Clock::now().await.map_err(Stop::Failed)?;
+        let filters = filters::compile(&rule.filters, &clock).map_err(Stop::Failed)?;
+        let mirror = rule.sync_mode == SyncMode::Mirror;
+        self.origin_ready(&rule.id, &origin, mirror).await?;
+        let seal = match lock {
+            Some(lock) => Some(Sealing {
+                lock,
+                folder: storage
+                    .staging(&origin)
+                    .ok_or_else(|| {
+                        Stop::Failed("no disk of the NAS can hold the encrypted copies".to_owned())
+                    })?
+                    .join(format!("{TEMPORARY}cloud-{}", plain_id(&rule.id))),
+            }),
+            None => None,
+        };
+
+        let refused = |refusal: Refusal| {
+            if refusal.passes() {
+                progress.again.store(true, Ordering::Relaxed);
+            }
+            Stop::Failed(refusal.reason())
+        };
+        let room = self.launcher.cloud_room(disk).await.map_err(refused)?;
+        let top = cloud::top(&self.launcher, disk, folder)
+            .await
+            .map_err(refused)?;
+        self.same_folder(&rule.id, &top).await?;
+        let copy = CloudCopy {
+            scope: Scope {
+                db: &self.database,
+                rule_id: &rule.id,
+                origin: &origin.path,
+                mirror,
+                cancel,
+                progress,
+                removable: self.removable(&rule.id, by_hand).await?,
+            },
+            launcher: &self.launcher,
+            disk,
+            filters: &filters,
+            rename: rule.operation_configurations.batch_rename.as_ref(),
+            seal,
+            thorough: by_hand,
+            places: Places::starting(top, room),
+        };
+        copy.run(changed).await?;
+        if let Some(seal) = &copy.seal {
+            let kept = match self.launcher.key_file(&seal.lock).await {
+                Ok(content) => copy.keep_key_file(&content).await,
+                Err(reason) => Err(reason),
+            };
+            if let Err(reason) = kept {
+                progress.fail(format!(
+                    "the key file was not copied beside the backup: {reason}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the copies of a rule whose folder on the cloud disk is no longer the one that held
+    /// them, for example after it was moved to the trash.
+    async fn same_folder(&self, rule: &str, folder: &str) -> Result<(), Stop> {
+        let mut transaction = self.database.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE backup_rules SET cloud_folder = ?1 WHERE id = ?2 AND cloud_folder IS NOT ?1",
+        )
+        .bind(folder)
+        .bind(rule)
+        .execute(&mut *transaction)
+        .await?;
+        if changed.rows_affected() > 0 {
+            sqlx::query("DELETE FROM rule_files WHERE rule_id = ?")
+                .bind(rule)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Copies a run may remove, any number when started by hand.
+    async fn removable(&self, rule: &str, by_hand: bool) -> Result<u64, sqlx::Error> {
+        if by_hand {
+            Ok(u64::MAX)
+        } else {
+            self.copies(rule).await.map(removable)
+        }
     }
 
     /// Who opens the copies of an encrypting rule. Nothing is copied while the engine is not
@@ -528,8 +662,6 @@ impl Runner {
             .await
     }
 
-    /// A network origin that looks empty while a mirror holds copies from it is a lost share, not
-    /// deleted files, so the run stops and leaves the backup untouched.
     async fn network_ready(
         &self,
         rule: &str,
@@ -542,6 +674,17 @@ impl Runner {
                 .await
                 .map_err(Stop::Failed)?;
         }
+        self.origin_ready(rule, origin, mirror).await
+    }
+
+    /// A network origin that looks empty while a mirror holds copies from it is a lost share, not
+    /// deleted files, so the run stops and leaves the backup untouched.
+    async fn origin_ready(
+        &self,
+        rule: &str,
+        origin: &storage::Folder,
+        mirror: bool,
+    ) -> Result<(), Stop> {
         if !origin.network
             || storage::holds_files(&origin.path)
                 .await
@@ -556,6 +699,23 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+fn origin_of(rule: &rules::BackupRule, storage: &Storage) -> Result<storage::Folder, Stop> {
+    let path = rule
+        .folders
+        .origin
+        .as_deref()
+        .ok_or_else(|| Stop::Failed("the rule has no origin".to_owned()))?;
+    storage.resolve(path, false).map_err(Stop::Failed)
+}
+
+/// The id of a rule without the characters a name cannot take.
+fn plain_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(64)
+        .collect()
 }
 
 const REMOVABLE_AT_LEAST: u64 = 100;
