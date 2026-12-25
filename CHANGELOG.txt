@@ -2,6 +2,21 @@
 
 All notable changes to nas-backup-manager are documented in this file.
 
+## [0.9.5]
+
+### Added
+
+- Compare cloud copies with the disk once a day.
+- Run cloud backups.
+
+### Changed
+
+- Drop the deprecated config loader of vite.
+- Trim the comments.
+- Simplify the texts and messages.
+- Leave Sonar out of the release versions.
+- Align the documents with the current state.
+
 ## [0.9.4]
 
 ### Added
