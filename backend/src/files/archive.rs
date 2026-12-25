@@ -1,6 +1,5 @@
 //! 7z archive of a rule, AES-256 encrypted and not solid so it can be updated in place. 7z reads
-//! the files through a folder of symlinks, and the password goes on standard input, never on the
-//! command line.
+//! the files through a folder of symlinks, and gets the password on standard input.
 
 use crate::{
     files::{
@@ -54,12 +53,11 @@ pub struct Archive<'a> {
 pub struct Made {
     pub path: String,
     pub fingerprint: String,
-    /// True when nothing changed and no archive was written.
     pub unchanged: bool,
 }
 
-/// Tells whether a name at the origin root belongs to the rule, a temporary file or one of its
-/// archives, which an in-place rule never takes as a source file.
+/// Whether a name at the origin root comes from the rule itself. An in-place rule never takes it as
+/// a source file.
 pub fn is_own(name: &str, archive: &str) -> bool {
     name.starts_with(TEMPORARY)
         || name.starts_with(&format!("{archive}.7z"))
@@ -75,8 +73,8 @@ fn prepare_links(links: &Path) -> io::Result<()> {
     fs::create_dir_all(links)
 }
 
-/// Fills the symlink folder with the files the rule takes and returns their count and a fingerprint
-/// of their archive paths, sizes and times.
+/// Fills the symlink folder and returns the count of the files and a fingerprint of their paths,
+/// sizes and times.
 pub fn link(
     origin: &Path,
     links: &Path,
@@ -248,8 +246,8 @@ impl Archive<'_> {
         arguments
     }
 
-    /// Runs 7z on an archive and writes the password to its standard input `times` times. When
-    /// `folder` is set 7z runs from there and adds its content.
+    /// Writes the password `times` times on standard input. With `folder`, 7z runs from there and
+    /// adds its content.
     async fn seven(
         &self,
         arguments: &[&str],

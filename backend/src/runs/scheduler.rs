@@ -19,8 +19,7 @@ const LATE_MS: i64 = 5 * 60 * 1000;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const SHORTEST_MONTH: u8 = 28;
 
-/// Calendar expressions of a schedule. A day the month lacks, such as the 31st or February 30th,
-/// runs on its last day.
+/// A day the month lacks, such as the 31st or February 30th, runs on its last day.
 pub fn calendar(schedule: &RuleSchedule) -> Vec<String> {
     let time = format!("{}:00", schedule.time);
     match schedule.frequency {
@@ -82,8 +81,8 @@ pub fn created_at_ms(created_at: &str) -> Option<i64> {
     utc_milliseconds(date, time)
 }
 
-/// Earliest `(in UTC): Wed 2026-10-14 01:00:00 UTC` line of a systemd-analyze answer. On a UTC
-/// machine that line is missing and `Next elapse:` is already in UTC.
+/// From the `(in UTC)` line of systemd-analyze. On a UTC machine it is missing and `Next elapse:`
+/// is already in UTC.
 pub fn parse_elapses(text: &str) -> Option<i64> {
     text.lines()
         .filter_map(|line| {
@@ -99,7 +98,6 @@ pub fn parse_elapses(text: &str) -> Option<i64> {
         .min()
 }
 
-/// Converts a UTC date like `2026-10-14` and a time like `01:00:00` to Unix milliseconds.
 pub fn utc_milliseconds(date: &str, time: &str) -> Option<i64> {
     let mut date = date.split('-').map(str::parse::<i64>);
     let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
@@ -190,8 +188,7 @@ async fn start_late(runner: &Arc<Runner>, id: &str) {
     }
 }
 
-/// At startup, runs once every scheduled rule whose first time after its last run, or its creation,
-/// has passed.
+/// Runs once every scheduled rule whose time passed after its last run or its creation.
 async fn catch_up(runner: &Arc<Runner>, now: i64) {
     let Ok(rules) = rules::load_all(runner.database(), runner.cipher()).await else {
         return;

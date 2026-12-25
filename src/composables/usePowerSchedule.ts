@@ -4,17 +4,13 @@ import { requestPowerSchedule } from '@/services/nasShell';
 import type { RuleSchedule } from '@/types/backup';
 import type { PowerState } from '@/types/nas';
 
-/**
- * Weekdays a schedule can fall on. A weekly rule has its own, the others any day, since a day of
- * the month changes weekday from month to month.
- */
+/** A weekly rule has its own weekday, the others can fall on any. */
 export function scheduleWeekdays(schedule: RuleSchedule): number[] {
   return schedule.frequency === 'weekly' && schedule.weekday !== null
     ? [schedule.weekday]
     : [1, 2, 3, 4, 5, 6, 7];
 }
 
-/** Power schedule of the NAS, read through the launcher when first needed. */
 export function usePowerSchedule() {
   const schedule = ref<PowerSchedule | null>(null);
   const loaded = ref(false);

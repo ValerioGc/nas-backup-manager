@@ -25,7 +25,7 @@ const { names } = useVolumeNames();
 const picking = ref(false);
 const pickerFailed = ref<FolderKind | null>(null);
 
-/** Folders as the user knows them, with the disk name instead of its id and the path inside it. */
+/** With the name of the disk instead of its id. */
 const folderFields = computed(() =>
   requiredFolders(props.type, sameDestination.value).map((kind) => {
     const path = folders.value[kind];

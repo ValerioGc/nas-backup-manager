@@ -1,5 +1,5 @@
-//! Runs real-time rules on the paths that changed, once the changes settle. Network disks and
-//! origins inotify cannot watch are rescanned every ten minutes instead.
+//! Runs real-time rules once the changes settle. Network disks and origins inotify cannot watch are
+//! read again every ten minutes.
 
 use crate::{
     files::{
@@ -30,14 +30,14 @@ const SETTLE: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const SETTLE: Duration = Duration::from_millis(300);
 const LONGEST: Duration = Duration::from_secs(60);
-/// The same for a rule that copies to a cloud disk, where few uploads are better than many.
+/// Longer for a cloud rule, where few uploads are better than many.
 #[cfg(not(test))]
 const CLOUD_SETTLE: Duration = Duration::from_secs(2 * 60);
 #[cfg(test)]
 const CLOUD_SETTLE: Duration = SETTLE;
 const CLOUD_LONGEST: Duration = Duration::from_secs(15 * 60);
-/// Longest time a cloud rule goes without a run on the whole origin, which finds the copies removed
-/// from the cloud disk.
+/// Longest time without a run on the whole origin, which finds the copies removed from the cloud
+/// disk.
 #[cfg(not(test))]
 const CLOUD_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 #[cfg(test)]
@@ -48,7 +48,6 @@ const RETRY: Duration = Duration::from_secs(60);
 /// Maximum pending changes before the whole origin is read again.
 const QUEUE: usize = 8192;
 
-/// Real-time rule as the watcher follows it. Any change to it restarts the watch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Watched {
     origin: String,
@@ -140,7 +139,6 @@ async fn wait_for_origin(runner: &Runner, id: &str, origin: &str) -> (PathBuf, b
     }
 }
 
-/// Watches one rule until it is disabled, changed or removed.
 async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
     let (origin, network) = wait_for_origin(&runner, &id, &watched.origin).await;
     let (sender, mut changes) = mpsc::channel::<Change>(QUEUE);

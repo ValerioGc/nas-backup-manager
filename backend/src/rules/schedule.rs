@@ -1,5 +1,4 @@
-//! Schedules of scheduled and cloud rules, daily, weekly on a weekday, monthly on a day or yearly
-//! on a date, always at a NAS local time.
+//! Schedules of scheduled and cloud rules, always at a NAS local time.
 
 use serde::{Deserialize, Serialize};
 

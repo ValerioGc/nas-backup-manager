@@ -12,7 +12,6 @@ export function openNasApp(app: string, location?: string): void {
   shell.openApp(app, location);
 }
 
-/** Opens the launcher folder picker, starting at `directory` when one was already chosen. */
 export async function pickNasFolder(
   directory?: string,
 ): Promise<{ files: PickedFile[]; cancelled: boolean; error?: string }> {
@@ -23,7 +22,6 @@ export async function pickNasFolder(
   }
 }
 
-/** Power schedule of the NAS from the launcher power settings. */
 export async function requestPowerSchedule(): Promise<{
   schedule: PowerSchedule | null;
   error?: string;

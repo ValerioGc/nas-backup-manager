@@ -1,5 +1,5 @@
-//! Resolves rule folders on the disks of the launcher registry `NAS_STORAGE_REGISTRY`. A disk must
-//! be mounted, because the empty folder of a disconnected disk would make a mirror wipe the backup.
+//! Resolves rule folders on the disks of `NAS_STORAGE_REGISTRY`. A disk must be mounted, because
+//! the empty folder of a disconnected one would make a mirror wipe the backup.
 
 use std::{
     fs,
@@ -13,7 +13,6 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
     pub id: String,
-    /// Disk name as shown in Explorer.
     pub name: String,
     pub path: PathBuf,
     /// Share of another machine, `network` in the registry, changed from elsewhere.
@@ -28,14 +27,12 @@ pub enum Storage {
     Root(PathBuf),
 }
 
-/// Disk as the page names it, the first segment of a logical path and its name.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct VolumeName {
     pub id: String,
     pub name: String,
 }
 
-/// Rule folder on the machine and the disk it is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub path: PathBuf,
@@ -80,8 +77,8 @@ impl Storage {
         Err("The data disks are not available to this application.".to_owned())
     }
 
-    /// Resolves a logical path on its disk, following links, and refuses one that leads outside it.
-    /// The folder must exist unless `create` is true.
+    /// Follows links and refuses a path that leads outside the disk. The folder must exist unless
+    /// `create` is true.
     pub fn resolve(&self, logical: &str, create: bool) -> Result<Folder, String> {
         let trimmed = logical.trim_matches('/');
         let mut segments = trimmed.split('/').filter(|segment| !segment.is_empty());
@@ -145,7 +142,6 @@ impl Storage {
         }
     }
 
-    /// Disk names the page shows instead of ids, empty without a registry.
     pub fn names(&self) -> Vec<VolumeName> {
         match self {
             Self::Volumes(volumes) => volumes
@@ -160,8 +156,8 @@ impl Storage {
     }
 }
 
-/// Tells within a timeout whether a network folder holds anything. A share whose server is gone
-/// fails or hangs, and a run must neither wait for it nor take it as empty.
+/// A share whose server is gone fails or hangs, and a run must neither wait for it nor take it as
+/// empty.
 pub async fn holds_files(path: &Path) -> Result<bool, String> {
     let folder = path.to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
@@ -192,8 +188,7 @@ pub async fn free_bytes(folder: &Path) -> Option<u64> {
         .ok()
 }
 
-/// Tells whether a folder is a mount point, since a disconnected disk leaves an empty folder
-/// behind.
+/// A disconnected disk leaves an empty folder behind.
 pub fn is_mounted(path: &Path) -> bool {
     let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") else {
         return false;
@@ -205,7 +200,6 @@ pub fn is_mounted(path: &Path) -> bool {
     })
 }
 
-/// Decodes a mountinfo path, where space, tab, newline and backslash are octal escaped.
 fn unescape(field: &str) -> String {
     field
         .replace("\\040", " ")
@@ -219,7 +213,6 @@ pub fn nested(inner: &Path, outer: &Path) -> bool {
     inner.starts_with(outer)
 }
 
-/// Relative path in the `/` separated form the records keep.
 pub fn relative(path: &Path) -> String {
     path.components()
         .filter_map(|component| match component {

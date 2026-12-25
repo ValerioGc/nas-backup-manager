@@ -13,9 +13,8 @@ import lockIcon from '@/assets/icons/lock.svg?url';
 import renameIcon from '@/assets/icons/rename.svg?url';
 
 /**
- * `required` marks a rule that writes into its origin and needs an operation. `keepPassword`
- * marks a saved rule, where an empty archive password keeps the current one. `ruleId` names a
- * saved rule. `cloud` marks a rule whose copies leave the NAS.
+ * `required` marks a rule that writes into its origin and needs an operation, `keepPassword` a
+ * saved rule, where an empty password keeps the current one.
  */
 const props = defineProps<{
   required?: boolean;
@@ -87,7 +86,6 @@ const operationCards = computed(() =>
   }),
 );
 
-/** Closing a modal without saving drops the operation it configures. */
 function cancelModal() {
   const operation = activeModal.value;
   if (operation && selectedOperations.value.includes(operation)) {

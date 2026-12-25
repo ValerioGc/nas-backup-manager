@@ -1,5 +1,5 @@
-//! What a backup removes or replaces goes to the disk trash `.nas-trash`, or is deleted while the
-//! trash is off, marked by `.nas-trash-off`.
+//! What a backup removes or replaces goes to the disk trash, or is deleted while `.nas-trash-off`
+//! marks it as off.
 
 use crate::files::sync::free_name;
 use std::{
@@ -13,7 +13,6 @@ use std::{
 pub const TRASH: &str = ".nas-trash";
 pub const TRASH_OFF: &str = ".nas-trash-off";
 
-/// Trash of the disk that holds a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trash {
     disk: PathBuf,
@@ -29,8 +28,7 @@ impl Trash {
         self.discard_as(file, file)
     }
 
-    /// Moves a file to the disk trash at the place of `place`, the path it had before it was set
-    /// aside under a temporary name, or deletes it while the trash is off.
+    /// `place` is the path the file had before it was set aside under a temporary name.
     pub fn discard_as(&self, file: &Path, place: &Path) -> io::Result<()> {
         let relative = place
             .strip_prefix(&self.disk)

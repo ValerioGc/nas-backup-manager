@@ -1,7 +1,6 @@
 //! Encryption engine of the NAS, reached through the launcher socket with the permission `cipher`.
-//! A rule encrypts its copies with the default key of the NAS or with a key of its own, created
-//! once from the password of the rule, which is never stored. The engine writes each encrypted
-//! copy straight from its original, so nothing is ever written in clear on the destination.
+//! A rule uses the default key of the NAS or one of its own, created from the password of the rule,
+//! which is never stored.
 
 use crate::launcher::client::Launcher;
 use serde::Deserialize;
@@ -21,7 +20,6 @@ const MAX_KEY: usize = 32;
 /// First version of the engine that writes encrypted copies elsewhere.
 const ENGINE_VERSION: (u64, u64, u64) = (0, 2, 0);
 
-/// Who opens the copies of a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lock {
     Default,
@@ -29,7 +27,6 @@ pub enum Lock {
 }
 
 impl Lock {
-    /// Name of the key, as the copies record it.
     pub fn id(&self) -> &str {
         match self {
             Self::Default => "default",
@@ -37,8 +34,7 @@ impl Lock {
         }
     }
 
-    /// Name of the key file in the destination, one for each key so that a key file never takes
-    /// the place of another still needed by older copies.
+    /// One name for each key, so a key file never replaces another still needed by older copies.
     pub fn key_file_name(&self) -> String {
         match self {
             Self::Default => "nas-backup-key.asc".to_owned(),
@@ -67,7 +63,6 @@ pub struct Failure {
     pub error: String,
 }
 
-/// The part of a report of the engine a run reads.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Report {
     pub id: u64,
@@ -88,7 +83,6 @@ struct Status {
     version: Option<String>,
 }
 
-/// Whether a version of the engine writes encrypted copies elsewhere.
 pub fn copies_elsewhere(version: &str) -> bool {
     let mut parts = version
         .trim_start_matches('v')
@@ -98,7 +92,6 @@ pub fn copies_elsewhere(version: &str) -> bool {
     (next(), next(), next()) >= ENGINE_VERSION
 }
 
-/// Code of a refusal, as the engine or the launcher wrote it.
 fn refusal(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
@@ -119,7 +112,6 @@ pub fn key_name(rule: &str, at: i64) -> String {
     name
 }
 
-/// Whether a key name stored with a rule is one the launcher accepts.
 pub fn valid_key(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_KEY
@@ -130,7 +122,6 @@ pub fn valid_key(name: &str) -> bool {
 }
 
 impl Launcher {
-    /// Whether the engine is installed, running and has its keys.
     pub async fn cipher_ready(&self) -> Result<(), String> {
         let answer = self.request("GET", "/api/cipher", None).await?;
         let status: Status = serde_json::from_str(&answer.body)
@@ -185,7 +176,6 @@ impl Launcher {
             .await
     }
 
-    /// The key file that opens the copies of a rule with its password, armored for GnuPG.
     pub async fn key_file(&self, lock: &Lock) -> Result<String, String> {
         let answer = self.request("GET", &lock.key_file(), None).await?;
         if answer.status == 200 {
@@ -209,8 +199,7 @@ impl Launcher {
             .map_err(|_| "the encryption engine gave a report that cannot be read".to_owned())
     }
 
-    /// Writes the encrypted copy of each original at its target and waits for the end. A stop asks
-    /// the engine to stop, and the copies done so far stay done.
+    /// Waits for the end. A stop asks the engine to stop, and the copies done so far stay.
     pub async fn copy(
         &self,
         copies: &[(PathBuf, PathBuf)],

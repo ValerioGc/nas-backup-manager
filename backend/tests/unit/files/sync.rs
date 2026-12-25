@@ -84,7 +84,6 @@ impl Bench {
 }
 
 impl Bench {
-    /// Runs the rule with its copies encrypted by a fake engine on `socket`.
     async fn sealed(&self, socket: &Path, mirror: bool) -> (Result<(), Stop>, Progress) {
         let launcher = Launcher::new(Some(socket.to_path_buf()));
         let sealer = Sealer::new(&launcher, Lock::Default);
@@ -657,7 +656,6 @@ async fn a_copy_beside_an_encrypted_file_takes_a_name_free_in_both_forms() {
     assert_eq!(bench.copy("b.txt"), None);
 }
 
-/// Names in the destination folder that a run writes only for a while.
 fn leftovers(folder: &Path) -> Vec<String> {
     fs::read_dir(folder)
         .expect("folder")

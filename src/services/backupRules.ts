@@ -51,10 +51,7 @@ function failure(
   return new Error(messages[locale.value].errors[key].replace('{status}', String(status)));
 }
 
-/**
- * Folders a rule needs before it can go on. A real-time rule watches its origin and writes into it
- * when it has no destination of its own.
- */
+/** A real-time rule without a destination writes into its origin. */
 export function requiredFolders(section: SectionCode, sameDestination = false): FolderKind[] {
   if (section === 'cloud') {
     return ['origin', 'cloud'];
@@ -84,7 +81,6 @@ export function extensionsValid(value: string): boolean {
   );
 }
 
-/** Whether a filter can be saved, with valid extensions and a value its condition can use. */
 export function filterComplete(filter: OriginFilterRule): boolean {
   if (!extensionsValid(filter.fileType)) {
     return false;
@@ -110,10 +106,7 @@ function within(value: number | null, last: number): boolean {
   return value !== null && Number.isInteger(value) && value >= 1 && value <= last;
 }
 
-/**
- * Whether a schedule can be saved, with a valid time and exactly the fields its frequency uses, as
- * the backend checks it. A day past the end of a shorter month runs on its last day.
- */
+/** The same check of the backend, a valid time and exactly the fields the frequency uses. */
 export function scheduleComplete(schedule: RuleSchedule): boolean {
   const { frequency, weekday, day, month } = schedule;
   if (minuteOf(schedule.time) === null) {
@@ -266,7 +259,6 @@ function isListedRule(value: unknown): value is ListedRule {
   );
 }
 
-/** Sends a request to the backend and returns its JSON body, or throws the reason it refused. */
 async function send(path: string, init?: RequestInit): Promise<unknown> {
   const response = await fetch(path, init);
   const payload = await responseBody(response);
@@ -294,7 +286,6 @@ export async function fetchBackupRules(): Promise<ListedRule[]> {
   return payload;
 }
 
-/** Saves a new or existing rule. An empty password keeps the saved one. */
 export async function saveBackupRule(rule: BackupRule, existing = false): Promise<BackupRule> {
   const body: NewBackupRule & Pick<BackupRule, 'id' | 'createdAt'> = {
     id: rule.id,
@@ -342,12 +333,10 @@ export async function deleteBackupRule(id: string, keyPassword = ''): Promise<vo
   await send(ruleAddress(id), keyPassword ? json('DELETE', { keyPassword }) : { method: 'DELETE' });
 }
 
-/** Changes the password of the encryption key of a rule. */
 export async function changeRulePassword(id: string, current: string, next: string): Promise<void> {
   await send(ruleAddress(id, 'encryption/password'), json('POST', { current, new: next }));
 }
 
-/** Whether a rule encrypts its copies with a key of its own. */
 export function hasOwnKey(rule: BackupRule): boolean {
   const encrypt = rule.operationConfigurations.encrypt;
   return encrypt?.lock === 'rule' && encrypt.key !== null;
@@ -365,7 +354,6 @@ export async function stopBackupRule(id: string): Promise<void> {
   await send(ruleAddress(id, 'stop'), { method: 'POST' });
 }
 
-/** Whether a rule follows the changes of its origin instead of a schedule. */
 export function isRealTime(rule: Pick<BackupRule, 'type' | 'schedule'>): boolean {
   return rule.type === 'rtl' || (rule.type === 'cloud' && rule.schedule === null);
 }

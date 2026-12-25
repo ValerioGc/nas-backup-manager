@@ -5,8 +5,8 @@ import { NasSwitch } from '@valeriogc/nas-base-app';
 import type { DuplicateResolution, SyncMode } from '@/types/backup';
 
 /**
- * `inPlace` marks a rule that writes into its origin, where a mirror makes no sense. `cloud` marks
- * one whose folder holds only its own copies, each compared once uploaded.
+ * `inPlace` marks a rule that writes into its origin, where a mirror makes no sense, `cloud` one
+ * whose folder holds only its own copies.
  */
 defineProps<{ inPlace?: boolean; cloud?: boolean }>();
 

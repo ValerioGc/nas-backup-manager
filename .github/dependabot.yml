@@ -1,5 +1,3 @@
-# Dependency updates of a NAS application, grouped and monthly so the pull requests stay few
-# enough to be reviewed.
 version: 2
 
 updates:

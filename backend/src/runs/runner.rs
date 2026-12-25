@@ -1,5 +1,4 @@
 //! Runs the rules, one run per rule and at most two at a time, shown among the launcher operations.
-//! It also tracks for the list whether each rule runs and when it runs next.
 
 use crate::{
     files::{
@@ -34,16 +33,15 @@ use std::{
 use tokio::sync::{Notify, Semaphore};
 
 const RUNS_AT_ONCE: usize = 2;
-/// Wait before a cloud rule tries again after the service or the connection was missing. It is
-/// shorter than the longest sleep of the scheduler, which would forget the time.
+/// Wait before a cloud rule tries again. Shorter than the longest sleep of the scheduler, which
+/// would forget the time.
 #[cfg(not(test))]
 pub const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
 #[cfg(test)]
 pub const TRY_AGAIN: Duration = Duration::from_millis(300);
-/// Time a comparison with the cloud disk is trusted. Shorter than a day, so that the runs of a daily
+/// Time a comparison with the cloud disk is trusted. Shorter than a day, so the runs of a daily
 /// rule always compare.
 const CHECKED_FOR_MS: i64 = 20 * 60 * 60 * 1000;
-/// Interval of progress reports and launcher stop checks.
 const REPORT: Duration = Duration::from_secs(3);
 /// Time given to runs to stop when the app shuts down.
 const STOP_WAIT: Duration = Duration::from_secs(20);
@@ -55,7 +53,6 @@ pub fn now_ms() -> i64 {
         .map_or(0, |duration| duration.as_millis() as i64)
 }
 
-/// Disk source, the launcher registry or a fixed one in tests.
 #[derive(Debug, Clone)]
 pub enum Disks {
     Granted,
@@ -143,7 +140,6 @@ impl Runner {
             .is_ok_and(|active| active.contains_key(id))
     }
 
-    /// Stops a run, returning false when the rule is not running.
     pub fn stop(&self, id: &str) -> bool {
         self.active
             .lock()
@@ -166,7 +162,6 @@ impl Runner {
         }
     }
 
-    /// Drops the next runs of every rule not in `ids`.
     pub fn keep_next(&self, ids: &[String]) {
         if let Ok(mut next) = self.next.lock() {
             next.retain(|id, _| ids.contains(id));
@@ -206,9 +201,8 @@ impl Runner {
         self.launcher.background(needed).await;
     }
 
-    /// Starts a run on the whole origin or, for a real-time rule, on the changed paths. It returns
-    /// at once while the run goes on in the background, and its end tells whether a cloud rule has
-    /// to try again later.
+    /// Runs the whole origin or, for a real-time rule, the changed paths. Returns at once, and the
+    /// end tells whether a cloud rule has to try again later.
     pub async fn start(
         this: &Arc<Self>,
         id: &str,
@@ -247,8 +241,8 @@ impl Runner {
         }))
     }
 
-    /// Run started by the watcher. It waits for any manual run to end, then for its own, and tells
-    /// whether it has to try again later.
+    /// Waits for any manual run to end, then for its own, and tells whether it has to try again
+    /// later.
     pub async fn run_and_wait(this: &Arc<Self>, id: &str, changed: Option<Vec<String>>) -> bool {
         while this.is_running(id) {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -291,8 +285,8 @@ impl Runner {
         } else {
             self.permits.acquire().await
         };
-        // Without a connection an automatic run ends here, with no operation shown as failed at
-        // every attempt.
+        // Without a connection an automatic run ends here, so no failed operation is shown at every
+        // attempt.
         if let Some((disk, _)) = cloud.and_then(rules::cloud_target).filter(|_| !by_hand) {
             if let Err(refusal) = self.launcher.cloud_room(disk).await {
                 if refusal.passes() {
@@ -376,7 +370,6 @@ impl Runner {
         progress.again.load(Ordering::Relaxed)
     }
 
-    /// Saves the outcome of a run.
     async fn close(&self, rule: &rules::BackupRule, status: &str, message: Option<&str>) {
         let saved = sqlx::query(
             "UPDATE backup_rules SET last_run_at = ?, last_run_status = ?, last_run_message = ?
@@ -503,7 +496,6 @@ impl Runner {
         outcome
     }
 
-    /// Copies a rule to its folder of a cloud disk.
     async fn upload(
         &self,
         stored: &StoredRule,
@@ -588,8 +580,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Forgets the copies of a rule whose folder on the cloud disk is no longer the one that held
-    /// them, for example after it was moved to the trash.
+    /// Forgets the copies of a rule whose cloud folder is a new one, for example after the old went
+    /// to the trash.
     async fn same_folder(&self, rule: &str, folder: &str) -> Result<(), Stop> {
         let mut transaction = self.database.begin().await?;
         let changed = sqlx::query(
@@ -628,8 +620,7 @@ impl Runner {
         }
     }
 
-    /// Who opens the copies of an encrypting rule. Nothing is copied while the engine is not
-    /// active, so no readable copy is written.
+    /// Nothing is copied while the engine is not active, so no readable copy is written.
     async fn encryption(&self, rule: &rules::BackupRule) -> Result<Option<Lock>, Stop> {
         if !rule.operations.contains(&FileOperation::Encrypt) {
             return Ok(None);
@@ -647,9 +638,8 @@ impl Runner {
         Ok(Some(lock))
     }
 
-    /// Writes the key file of the rule at the top of the destination when it changed, so the
-    /// copies open with the password even without the NAS. The key file of another key stays for
-    /// the copies it still opens.
+    /// Writes the key file of the rule when it changed, so the copies open with the password even
+    /// without the NAS. The files of other keys stay for the copies they still open.
     async fn keep_key_file(
         &self,
         lock: &Lock,
@@ -698,8 +688,8 @@ impl Runner {
         self.origin_ready(rule, origin, mirror).await
     }
 
-    /// A network origin that looks empty while a mirror holds copies from it is a lost share, not
-    /// deleted files, so the run stops and leaves the backup untouched.
+    /// A network origin that looks empty while a mirror holds copies from it is a lost share, so
+    /// the run stops.
     async fn origin_ready(
         &self,
         rule: &str,
@@ -731,7 +721,6 @@ fn origin_of(rule: &rules::BackupRule, storage: &Storage) -> Result<storage::Fol
     storage.resolve(path, false).map_err(Stop::Failed)
 }
 
-/// The id of a rule without the characters a name cannot take.
 fn plain_id(id: &str) -> String {
     id.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')

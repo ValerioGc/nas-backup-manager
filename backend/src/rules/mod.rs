@@ -1,7 +1,6 @@
 //! Backup rules with their model, validation and storage. Passwords are stored encrypted and never
-//! go back to the browser, and a rule saved with an empty password keeps the previous one. The
-//! password of an encrypting rule is never stored, it only closes the key the engine creates for
-//! the rule.
+//! go back to the browser. The one of an encrypting rule is never stored, it only closes the key
+//! the engine creates.
 
 pub mod filters;
 pub mod rename;
@@ -65,7 +64,6 @@ fn enabled() -> bool {
     true
 }
 
-/// Rule folders, as Explorer logical paths or the mount point of a network share.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleFolders {
@@ -79,13 +77,11 @@ pub struct RuleFolders {
 }
 
 impl BackupRule {
-    /// Whether the rule follows the changes instead of a schedule.
     pub fn is_real_time(&self) -> bool {
         self.schedule.is_none() && matches!(self.rule_type.as_str(), "rtl" | "cloud")
     }
 }
 
-/// The cloud disk and the folder in it of a `cloud` path.
 pub fn cloud_target(path: &str) -> Option<(&str, &str)> {
     let (disk, folder) = path.strip_prefix('/')?.split_once('/')?;
     let folder = folder.trim_matches('/');
@@ -178,7 +174,6 @@ pub struct BatchRenameConfiguration {
     /// Preview sample only, never used to rename.
     pub filename: String,
     pub separator: String,
-    /// Text added to the name.
     pub prefix: String,
     pub position: String,
 }
@@ -192,7 +187,6 @@ pub struct ArchiveConfiguration {
     pub verify_archive: bool,
 }
 
-/// Encryption of the copies by the engine of the NAS.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CryptConfiguration {
@@ -204,8 +198,8 @@ pub struct CryptConfiguration {
     /// Password of a new key of the rule, read once and never stored or sent back.
     #[serde(default, skip_serializing)]
     pub password: String,
-    /// Password of the saved key of the rule, sent to remove that key when the rule moves to the
-    /// default password. Read once and never stored or sent back.
+    /// Sent to remove the key of the rule when it moves to the default password. Never stored or
+    /// sent back.
     #[serde(default, skip_serializing)]
     pub forget: String,
 }
@@ -256,20 +250,17 @@ pub struct LastRun {
     pub message: Option<String>,
 }
 
-/// Rule as listed, without passwords and with its last and next runs.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleView {
     #[serde(flatten)]
     pub rule: BackupRule,
     pub last_run: Option<LastRun>,
-    /// Unix milliseconds, `None` for a real-time rule, a disabled one or one whose next run is not
-    /// known yet.
+    /// Unix milliseconds, `None` for a rule that is real-time, disabled or not scheduled yet.
     pub next_run_at: Option<i64>,
     pub running: bool,
 }
 
-/// Rule as executed, with readable passwords and the state of its archive.
 #[derive(Clone, Debug)]
 pub struct StoredRule {
     pub rule: BackupRule,
@@ -299,7 +290,6 @@ fn origin_filter(row: &SqliteRow) -> Result<OriginFilter, sqlx::Error> {
     })
 }
 
-/// Loads the filters of every rule, or of one, grouped by rule and in order.
 async fn filters_of(
     db: &SqlitePool,
     id: Option<&str>,
@@ -369,7 +359,6 @@ fn stored_rule(
     ))
 }
 
-/// Loads one rule for execution with readable passwords, or `None` when it does not exist.
 pub async fn load(
     db: &SqlitePool,
     cipher: &Aes256Gcm,
@@ -391,7 +380,6 @@ pub async fn load(
     stored_rule(&row, &mut filters, cipher).map(|(stored, _)| Some(stored))
 }
 
-/// Loads every rule in creation order with the outcome of its last run.
 pub async fn load_all(
     db: &SqlitePool,
     cipher: &Aes256Gcm,
@@ -410,8 +398,7 @@ pub async fn load_all(
         .collect()
 }
 
-/// Reads the schedule of a row, `None` for real-time rules and rules saved before schedules
-/// existed.
+/// `None` for real-time rules and those saved before schedules existed.
 fn stored_schedule(row: &SqliteRow) -> Result<Option<RuleSchedule>, sqlx::Error> {
     let frequency: Option<String> = row.try_get("schedule_frequency")?;
     let minute: Option<u16> = row.try_get("schedule_minute")?;
@@ -428,7 +415,6 @@ fn stored_schedule(row: &SqliteRow) -> Result<Option<RuleSchedule>, sqlx::Error>
     }))
 }
 
-/// Clears the passwords of a rule before it reaches the browser.
 pub fn without_passwords(mut rule: BackupRule) -> BackupRule {
     rule.operation_configurations
         .passwords_mut()
@@ -493,15 +479,14 @@ pub async fn update_rule(
     require_passwords(&rule)?;
     own_cloud_folder(&state.database, &rule).await?;
     prepare_key(state.runner.launcher(), &mut rule, Some(&current.rule)).await?;
-    // A new origin, destination or sync mode means the previous copies no longer belong to the rule
-    // and stay where they are.
+    // After a change of origin, destination or sync mode the previous copies no longer belong to
+    // the rule and stay where they are.
     let forget = layout(&rule) != layout(&current.rule);
     save(&state.database, &state.secret_cipher, &rule, forget).await?;
     state.runner.rules_changed(Some(&id)).await;
     Ok(Json(without_passwords(rule)))
 }
 
-/// Deletion of a rule, with the password of its key when that key goes too.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deletion {
@@ -509,7 +494,6 @@ pub struct Deletion {
     pub key_password: String,
 }
 
-/// Key of the rule in the engine, when the rule has a password of its own.
 fn rule_key(rule: &BackupRule) -> Option<&str> {
     rule.operation_configurations
         .encrypt
@@ -562,8 +546,7 @@ pub struct PasswordChange {
     pub new: String,
 }
 
-/// Changes the password of the key of a rule. The key stays the same, so the copies already
-/// written open with the new password.
+/// The key stays the same, so the copies already written open with the new password.
 pub async fn change_key_password(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
@@ -625,8 +608,8 @@ pub async fn stop_rule(
     }
 }
 
-/// Normalizes a rule before saving. The name is trimmed, filter extensions get one form, and a rule
-/// writing into its own origin only copies and never mirrors.
+/// Trims the name, gives the extensions one form and turns the mirror off for a rule writing into
+/// its origin.
 fn normalized(mut rule: BackupRule) -> Result<BackupRule, ApiError> {
     rule.name = rule.name.trim().to_owned();
     for filter in &mut rule.filters {
@@ -639,8 +622,8 @@ fn normalized(mut rule: BackupRule) -> Result<BackupRule, ApiError> {
     Ok(rule)
 }
 
-/// Refuses a cloud folder inside the one of another rule or around it, where each rule would take
-/// the copies of the other as its own.
+/// Refuses a cloud folder inside or around the one of another rule, where each would take the
+/// copies of the other as its own.
 async fn own_cloud_folder(db: &SqlitePool, rule: &BackupRule) -> Result<(), ApiError> {
     let Some(folder) = &rule.folders.cloud else {
         return Ok(());
@@ -665,8 +648,7 @@ async fn own_cloud_folder(db: &SqlitePool, rule: &BackupRule) -> Result<(), ApiE
     Ok(())
 }
 
-/// Fields that decide which destination files belong to the rule. When they change the records are
-/// forgotten.
+/// When these fields change the records are forgotten.
 fn layout(rule: &BackupRule) -> String {
     let configurations = &rule.operation_configurations;
     serde_json::json!([
@@ -683,7 +665,6 @@ fn layout(rule: &BackupRule) -> String {
     .to_string()
 }
 
-/// An empty password in a saved rule keeps the current one.
 fn keep_passwords(rule: &mut BackupRule, current: &BackupRule) {
     let saved = &current.operation_configurations;
     let configurations = &mut rule.operation_configurations;
@@ -694,7 +675,6 @@ fn keep_passwords(rule: &mut BackupRule, current: &BackupRule) {
     }
 }
 
-/// Error for a refusal of the engine about the key of a rule.
 fn key_refusal(code: &str) -> ApiError {
     match code {
         "weak_password" => {
@@ -707,9 +687,9 @@ fn key_refusal(code: &str) -> ApiError {
     }
 }
 
-/// Gives an encrypting rule the key that opens its copies. The key of a saved rule stays, and a
-/// rule without one gets a new key closed with the password it sent, which is then dropped. A rule
-/// moving to the default password removes its own key when the password of that key comes along.
+/// Gives an encrypting rule the key that opens its copies, created with the password it sent when
+/// missing. A rule moving to the default password removes its own key when the password of that key
+/// comes along.
 pub async fn prepare_key(
     launcher: &Launcher,
     rule: &mut BackupRule,
@@ -891,8 +871,8 @@ pub fn validate_rule(rule: &BackupRule) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Real-time rules run on every change and take no schedule, the others require one. A cloud rule
-/// may be either, and without a schedule it follows the changes.
+/// Real-time rules take no schedule and the scheduled ones require one. A cloud rule without a
+/// schedule follows the changes.
 pub fn validate_schedule(rule_type: &str, schedule: Option<&RuleSchedule>) -> Result<(), ApiError> {
     match (rule_type, schedule) {
         ("rtl", Some(_)) => Err(ApiError::bad_request("A real-time backup has no schedule.")),
@@ -902,7 +882,6 @@ pub fn validate_schedule(rule_type: &str, schedule: Option<&RuleSchedule>) -> Re
     }
 }
 
-/// Each operation appears once and every selected operation has its own options and no others.
 fn validate_operations(rule: &BackupRule) -> Result<(), ApiError> {
     for (index, operation) in rule.operations.iter().enumerate() {
         if rule.operations[..index].contains(operation) {
@@ -994,8 +973,8 @@ fn validate_operation_options(
     Ok(())
 }
 
-/// Each rule type requires its own folders and no others, as absolute paths without `..` or NUL
-/// bytes. Origin and destination never contain each other, and a mirror never targets a whole disk.
+/// Absolute paths without `..` or NUL. Origin and destination never contain each other, and a
+/// mirror never targets a whole disk.
 pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
     let folders = &rule.folders;
     let required: &[&str] = match (rule.rule_type.as_str(), rule.same_destination) {

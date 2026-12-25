@@ -117,8 +117,8 @@ impl Engine {
 /// Password of the keys of rules the fake engine accepts.
 pub const RULE_PASSWORD: &str = "rule password 2026";
 
-/// Writes the sealed copy of a file the way the engine does, leaving the original alone, and skips
-/// a file already sealed. A file named `refused` fails.
+/// Writes the sealed copy as the engine does and skips a file already sealed. A file named
+/// `refused` fails.
 fn fake_copy(
     copy: &serde_json::Value,
     written: &mut Vec<String>,
@@ -139,7 +139,6 @@ fn fake_copy(
     }
 }
 
-/// Answer of the fake engine about the key of a rule.
 fn about_key(line: &str, body: &str) -> (u16, String) {
     let request: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let field = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
@@ -182,7 +181,6 @@ pub struct FakeFile {
 
 pub const DISK: &str = "c-0123456789ab";
 
-/// The value of a parameter in the address of a request line.
 fn parameter(line: &str, name: &str) -> Option<String> {
     let query = line.split(' ').nth(1)?.split_once('?')?.1;
     let value = query
@@ -202,7 +200,6 @@ fn parameter(line: &str, name: &str) -> Option<String> {
 }
 
 impl FakeCloud {
-    /// Paths of the files, folders ending in a slash.
     pub fn paths(&self) -> Vec<String> {
         let mut paths: Vec<String> = self.files.iter().map(|file| self.path(file)).collect();
         paths.sort();
@@ -340,8 +337,7 @@ impl FakeCloud {
     }
 }
 
-/// A launcher socket that answers like the launcher with the encryption engine behind it, and
-/// records each request line with its body.
+/// Answers like the launcher with the engine behind it, and records every request with its body.
 pub fn fake_engine(socket: &Path, engine: Engine) -> Arc<std::sync::Mutex<Vec<String>>> {
     fake_launcher(socket, engine).0
 }

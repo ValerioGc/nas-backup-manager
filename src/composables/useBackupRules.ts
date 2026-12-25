@@ -27,7 +27,6 @@ export function useBackupRules() {
   const acting = ref<string[]>([]);
   const actionError = ref<string | null>(null);
 
-  /** Loads the rules. With `quietly` the list stays visible without the loading state. */
   async function load(quietly = false) {
     if (!quietly) {
       loading.value = true;

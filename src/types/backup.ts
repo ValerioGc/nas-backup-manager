@@ -5,7 +5,6 @@ export type ListColumn = { key: string; label: string };
 export type FolderKind = 'origin' | 'destination' | 'cloud';
 export type RuleFolders = Record<FolderKind, string | null>;
 
-/** Whether the destination mirrors the origin, deletions included, or only receives copies. */
 export type SyncMode = 'mirror' | 'copy';
 
 export type NewBackupRule = {
@@ -26,9 +25,8 @@ export type NewBackupRule = {
 export type ScheduleFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 /**
- * Schedule of a scheduled rule, or of a cloud one that does not follow the changes, at an `HH:MM` NAS local time. `weekday`, 1 for Monday to
- * 7 for Sunday, belongs to weekly rules, `day` to monthly and yearly ones and `month`, 1 to 12, to
- * yearly ones. Fields the frequency does not use are null.
+ * `time` is `HH:MM` in NAS local time, `weekday` goes from 1 for Monday to 7. Fields the frequency
+ * does not use are null.
  */
 export type RuleSchedule = {
   frequency: ScheduleFrequency;
@@ -55,7 +53,6 @@ export type ArchiveConfiguration = {
   verifyArchive: boolean;
 };
 
-/** Encryption of the copies, with the default password of the NAS or a password of the rule. */
 export type CryptConfiguration = {
   lock: 'default' | 'rule';
   /** Key of the rule in the encryption engine, set by the backend once it exists. */
@@ -72,13 +69,11 @@ export type FileOperationConfigurations = {
   encrypt: CryptConfiguration | null;
 };
 
-/** Steps of the rule form. */
 export type StepId = 'folders' | 'schedule' | 'filtering' | 'operations' | 'destination';
 
 /** Rule as the form edits it, always with a schedule to fill. */
 export type RuleForm = Omit<NewBackupRule, 'type' | 'enabled' | 'schedule'> & {
   schedule: RuleSchedule;
-  /** Whether a cloud rule follows the changes instead of its schedule. */
   realTime: boolean;
 };
 
@@ -96,10 +91,7 @@ export type LastRun = {
   message: string | null;
 };
 
-/**
- * Rule as listed, never with its passwords, with the outcome of its last run, the next run in Unix
- * milliseconds and whether it is running.
- */
+/** Never with its passwords. The next run is in Unix milliseconds. */
 export type ListedRule = BackupRule & {
   lastRun: LastRun | null;
   nextRunAt: number | null;

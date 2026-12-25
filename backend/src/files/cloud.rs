@@ -1,12 +1,11 @@
-//! Copies a rule from the NAS to a folder of a cloud disk, through the launcher. The records are
-//! the ones of the copies on a disk, with the identifier of each copy on the service.
+//! Copies a rule to a folder of a cloud disk, through the launcher.
 //!
-//! Every copy carries a note with the size, the time and the key of its original. With it a run
-//! recognizes the copies already there when the records are lost, instead of uploading them again.
+//! Every copy carries a note with the size, the time and the key of its original, so a run
+//! recognizes the copies already there even when the records are lost.
 //!
-//! An encrypting rule has the engine write the copies in a folder of the NAS, a group at a time,
-//! and each one is deleted once uploaded. Nothing readable leaves the NAS, except for files that
-//! were already encrypted in the origin and leave as they are.
+//! For an encrypting rule the engine writes the copies in a folder of the NAS, a group at a time,
+//! and each one is deleted once uploaded. Nothing readable leaves the NAS, except files already
+//! encrypted in the origin.
 
 use crate::{
     files::{
@@ -38,14 +37,12 @@ const SEALED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Room left on the disk that holds the encrypted copies until they are uploaded.
 const SPARE: u64 = 1024 * 1024 * 1024;
 
-/// Encryption of the copies before they leave the NAS.
 pub struct Sealing {
     pub lock: Lock,
     /// Folder of the rule on a disk of the NAS, removed at the end of the run.
     pub folder: PathBuf,
 }
 
-/// What a run learns as it goes.
 #[derive(Default)]
 pub struct Places {
     /// Folders on the cloud disk, by the folder of the origin.
@@ -55,16 +52,12 @@ pub struct Places {
     room: Option<u64>,
 }
 
-/// A copy to upload.
 struct Pending {
     folder: String,
     name: String,
     source: PathBuf,
-    /// Folder on the cloud disk.
     parent: String,
-    /// Name of a readable copy, used when the original is already encrypted.
     plain: String,
-    /// Name of the copy, the encrypted one when the rule encrypts.
     wanted: String,
     replace: Option<String>,
     size: i64,
@@ -94,7 +87,6 @@ impl Places {
     }
 }
 
-/// The folder of a rule on the cloud disk, made when missing.
 pub async fn top(launcher: &Launcher, disk: &str, folder: &str) -> Result<String, Refusal> {
     let mut parent: Option<String> = None;
     for name in folder.split('/').filter(|name| !name.is_empty()) {
@@ -201,8 +193,7 @@ impl Place for CloudCopy<'_> {
         }
     }
 
-    /// Moves to the trash the folder and those above it, as long as they are gone from the origin
-    /// and empty on the cloud disk.
+    /// As long as they are gone from the origin and empty on the cloud disk.
     async fn emptied(&self, folder: &str) -> Result<(), Stop> {
         let mut at = folder;
         while !at.is_empty() && !self.scope.origin.join(at).exists() {
@@ -263,7 +254,6 @@ impl<'r> Names<'r> {
         named(&copy.wanted).or_else(|| named(&copy.plain))
     }
 
-    /// Gives a copy a name no other one uses.
     fn settle(&mut self, copy: &mut Pending, record: Option<&Record>) {
         if let Some(record) = record {
             self.used.remove(last(&record.destination));
@@ -286,7 +276,6 @@ impl<'r> Names<'r> {
     }
 }
 
-/// Last part of a relative path.
 fn last(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -309,8 +298,8 @@ impl CloudCopy<'_> {
         outcome
     }
 
-    /// Uploads the key file of the rule beside its copies when it changed, so they open with the
-    /// password even without the NAS.
+    /// Uploads the key file of the rule when it changed, so the copies open with the password even
+    /// without the NAS.
     pub async fn keep_key_file(&self, content: &str) -> Result<(), String> {
         let Some(seal) = &self.seal else {
             return Ok(());
@@ -365,7 +354,6 @@ impl CloudCopy<'_> {
         )
     }
 
-    /// Stops the run for a reason that concerns every file.
     fn stop(&self, refusal: &Refusal) -> Stop {
         if *refusal == Refusal::Stopped {
             return Stop::Interrupted;
@@ -424,7 +412,6 @@ impl CloudCopy<'_> {
         self.scope.note(&copy.folder, &copy.name, copied).await
     }
 
-    /// Uploads a copy, or keeps it until there are enough for the encryption engine.
     async fn add(&self, copy: Pending) -> Result<(), Stop> {
         if self.seal.is_none() {
             return self.upload(&copy, &copy.source, &copy.wanted).await;
@@ -486,8 +473,7 @@ impl CloudCopy<'_> {
         }
     }
 
-    /// Has the engine encrypt the waiting originals into the folder of the rule on the NAS, then
-    /// uploads each copy and deletes it.
+    /// Each copy is encrypted into the folder of the rule on the NAS, uploaded and deleted.
     async fn flush(&self) -> Result<(), Stop> {
         let batch = std::mem::take(&mut self.places().pending);
         let Some(seal) = self.seal.as_ref().filter(|_| !batch.is_empty()) else {

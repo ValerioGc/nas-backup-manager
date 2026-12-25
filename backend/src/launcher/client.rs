@@ -1,5 +1,5 @@
-//! Client for the launcher socket `NAS_LAUNCHER_SOCKET`, for background work and run operations.
-//! Without the socket nothing is sent, and no launcher answer ever stops a backup.
+//! Client for the launcher socket `NAS_LAUNCHER_SOCKET`. Without it nothing is sent, and no answer
+//! ever stops a backup.
 
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
@@ -51,7 +51,6 @@ impl Launcher {
             .map_err(|error| format!("the launcher is not reachable: {error}"))
     }
 
-    /// A request whose answer may take up to `limit`.
     pub async fn request_within(
         &self,
         limit: Duration,
@@ -131,7 +130,6 @@ impl Launcher {
                 .is_ok_and(|answer| answer.status < 300)
     }
 
-    /// Reports the progress of a run, or closes it with `state`.
     pub async fn update_task(&self, id: &str, update: &Value) {
         if self.socket.is_some() {
             let _ = self
@@ -140,7 +138,6 @@ impl Launcher {
         }
     }
 
-    /// Tells whether the user stopped the operation from the launcher widget.
     pub async fn cancelled(&self, id: &str) -> bool {
         let Ok(answer) = self.request("GET", "/api/tasks", None).await else {
             return false;

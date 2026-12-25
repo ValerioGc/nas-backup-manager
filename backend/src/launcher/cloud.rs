@@ -1,5 +1,5 @@
 //! Cloud disks of the NAS, reached through the launcher socket with the permission `cloud`. The
-//! launcher talks to the service and keeps the credentials, so nothing of them comes here.
+//! launcher keeps the credentials.
 
 use crate::launcher::client::{answer, Answer, Launcher};
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_millis(300);
 /// Longest time without progress of an upload, over what the launcher takes for a chunk.
 const STALLED: Duration = Duration::from_secs(20 * 60);
-/// Bytes of a file handed over at once.
 const PIECE: usize = 256 * 1024;
 
-/// A cloud disk as the launcher lists it.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudDisk {
@@ -54,14 +52,12 @@ struct Usage {
     total: Option<u64>,
 }
 
-/// A content to upload into the folder `parent`.
 #[derive(Debug, Clone, Copy)]
 pub struct Upload<'a> {
     pub content: &'a Path,
     pub parent: &'a str,
     pub name: &'a str,
     pub note: &'a str,
-    /// Nanoseconds since the epoch.
     pub modified: i64,
     /// The file that takes the content, keeping its place.
     pub replace: Option<&'a str>,
@@ -75,7 +71,6 @@ pub enum Refusal {
     Unreadable(String),
     /// The launcher does not answer, or not as expected.
     Launcher(String),
-    /// Code of the launcher.
     Code(String),
 }
 
@@ -192,7 +187,6 @@ impl Launcher {
         Ok(usage.total.map(|total| total.saturating_sub(usage.used)))
     }
 
-    /// Every file and folder of a folder.
     pub async fn cloud_files(&self, disk: &str, folder: &str) -> Result<Vec<CloudFile>, Refusal> {
         let base = format!(
             "/api/cloud/{}/files?folder={}",
@@ -231,8 +225,8 @@ impl Launcher {
         }
     }
 
-    /// Sends a file as the body of a request, however long it takes while it goes on. A launcher
-    /// that refuses it answers before the end, so its answer is read even after a failed write.
+    /// No time limit while the upload goes on. A launcher that refuses it answers before the end,
+    /// so its answer is read even after a failed write.
     async fn send_file(&self, path: &str, content: File, size: u64) -> Result<Answer, Refusal> {
         let silent = |_| Refusal::Launcher("the launcher stopped taking the file".to_owned());
         let mut stream = self.connect().await.map_err(Refusal::Launcher)?;
@@ -259,7 +253,6 @@ impl Launcher {
             .map_err(Refusal::Launcher)
     }
 
-    /// Uploads a file. A stop closes the connection, and the launcher drops what arrived.
     pub async fn cloud_upload(
         &self,
         disk: &str,

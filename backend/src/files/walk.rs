@@ -1,6 +1,6 @@
-//! Reads the origin of a rule folder by folder and keeps the records of its copies, whatever place
-//! they go to. A mirror removes only recorded copies whose original is gone, and an automatic run
-//! that would remove more than `removable` copies stops first.
+//! Reads the origin of a rule folder by folder and keeps the records of its copies. A mirror
+//! removes only recorded copies whose original is gone, and an automatic run that would remove more
+//! than `removable` stops first.
 
 use crate::{
     files::{storage, trash::TRASH},
@@ -24,7 +24,6 @@ use std::{
 pub const TEMPORARY: &str = ".nas-backup-";
 const MAX_ERRORS: usize = 20;
 
-/// Progress of a run, read by the launcher operation while it runs.
 #[derive(Debug, Default)]
 pub struct Progress {
     pub copied: AtomicU64,
@@ -66,7 +65,6 @@ impl From<sqlx::Error> for Stop {
     }
 }
 
-/// A copy as its record keeps it.
 pub struct Copied<'a> {
     pub destination: &'a str,
     pub size: i64,
@@ -104,12 +102,10 @@ pub struct Record {
     pub modified: i64,
     /// Key that encrypted the copy, `None` for a readable copy.
     pub sealed_with: Option<String>,
-    /// The copy on the cloud disk.
     pub cloud: Option<String>,
 }
 
-/// Lists the files and folders of a folder by name, skipping links, the temporary files of the rule
-/// and the disk trash.
+/// Sorted by name, without links, temporary files of the rule and disk trash.
 pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -145,7 +141,6 @@ pub fn nanoseconds(time: Option<SystemTime>) -> i64 {
         })
 }
 
-/// Joins `parent` and `name`, or returns `name` at the top.
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_owned()
@@ -167,7 +162,6 @@ pub async fn blocking<T: Send + 'static>(
         .map_err(|error| Stop::Failed(format!("the work on the disk stopped: {error}")))
 }
 
-/// The part of a run every place needs.
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
     pub db: &'a SqlitePool,
@@ -176,7 +170,6 @@ pub struct Scope<'a> {
     pub mirror: bool,
     pub cancel: &'a AtomicBool,
     pub progress: &'a Progress,
-    /// Copies the run may remove before it stops.
     pub removable: u64,
 }
 
@@ -210,8 +203,8 @@ impl Scope<'_> {
         Ok(records)
     }
 
-    /// Folders with copies under `root`, read through the index. The range from `root/` to `root0`,
-    /// the character after the slash, covers exactly the folders under it.
+    /// The range from `root/` to `root0`, the character after the slash, covers exactly the folders
+    /// under it, through the index.
     pub async fn parents_under(&self, root: &str) -> Result<Vec<String>, Stop> {
         let parents: Vec<String> = if root.is_empty() {
             sqlx::query_scalar("SELECT DISTINCT parent FROM rule_files WHERE rule_id = ?")
@@ -278,7 +271,6 @@ impl Scope<'_> {
 pub trait Place: Sync {
     fn scope(&self) -> Scope<'_>;
 
-    /// Copies the files of one folder that are new or differ from their record.
     fn files(
         &self,
         folder: &str,
@@ -286,7 +278,6 @@ pub trait Place: Sync {
         records: &HashMap<String, Record>,
     ) -> impl Future<Output = Result<(), Stop>> + Send;
 
-    /// Removes a copy. The inner error concerns that copy only.
     fn discard(
         &self,
         record: &Record,
@@ -314,7 +305,6 @@ pub trait Place: Sync {
         }
     }
 
-    /// Copies the whole origin, or the `root` folder with everything under it.
     fn tree(&self, root: &str) -> impl Future<Output = Result<(), Stop>> + Send {
         async move {
             let scope = self.scope();
@@ -374,8 +364,7 @@ pub trait Place: Sync {
                     .map(|entry| join(folder, &entry.name))
                     .collect();
                 let mut visited = HashSet::from([folder.to_owned()]);
-                // Folders under an existing one count as seen, only those whose top is gone are
-                // swept.
+                // Only the folders whose top is gone are swept.
                 for parent in scope.parents_under(folder).await? {
                     let top = top_under(folder, &parent);
                     if present.contains(&top) {
@@ -417,8 +406,8 @@ pub trait Place: Sync {
         }
     }
 
-    /// Removes recorded copies under `root` that were not seen, but never under a folder that could
-    /// not be read. The deepest folders go first, so a folder left empty can go after them.
+    /// Removes the recorded copies not seen, but never under a folder that could not be read. The
+    /// deepest folders go first.
     fn sweep(
         &self,
         root: &str,
@@ -501,8 +490,8 @@ fn top_under(root: &str, folder: &str) -> String {
     join(root, first)
 }
 
-/// Folders to rescan for a set of changed origin paths. A changed folder is rescanned whole and a
-/// file through its folder. Returns `None` when the whole origin must be read again.
+/// A changed folder is read whole and a file through its folder. `None` when the whole origin must
+/// be read again.
 pub fn affected(origin: &Path, changed: &[String]) -> Option<(Vec<String>, Vec<String>)> {
     let mut trees: Vec<String> = Vec::new();
     let mut folders: Vec<String> = Vec::new();

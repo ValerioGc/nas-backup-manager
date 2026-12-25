@@ -1,10 +1,9 @@
-//! Batch rename, a text added before the name or before the extension. A name already carrying
-//! the text is left alone, so a file renamed in place is never renamed twice.
+//! Batch rename, a text added before the name or the extension. A name already carrying it is left
+//! alone, so a file is never renamed twice.
 
 use crate::rules::BatchRenameConfiguration;
 
-/// Splits a name into stem and extension, dot included. A name whose only dot is its first
-/// character, like `.profile`, has no extension.
+/// The extension keeps its dot. A name like `.profile` has no extension.
 fn split(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),

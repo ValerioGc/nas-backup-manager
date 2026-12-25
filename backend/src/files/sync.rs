@@ -1,12 +1,10 @@
-//! Copies a rule from origin to destination one folder at a time, recording each copy in
-//! `rule_files`. A mirror removes the copies whose original is gone through the disk trash.
+//! Copies a rule one folder at a time, recording each copy in `rule_files`. A mirror moves the
+//! copies whose original is gone to the disk trash.
 //!
-//! An encrypting rule hands its files to the encryption engine in groups, which writes each copy
-//! as `name.gpg` straight from its original, so nothing readable is ever written in the backup.
-//! The record keeps the size and time of the original, so an unchanged file is not copied again
-//! although its encrypted copy differs, and the key that encrypted the copy, so a copy made in
-//! clear or with another key is written again in place. A file already encrypted in the origin is
-//! copied as it is.
+//! An encrypting rule hands its files to the encryption engine in groups, which writes each
+//! `name.gpg` straight from the original. The record keeps size and time of the original and the
+//! key of the copy, so an unchanged file is not copied again, and a copy in clear or with another
+//! key is. A file already encrypted in the origin is copied as it is.
 
 use crate::{
     files::{
@@ -40,7 +38,6 @@ use std::{
 
 /// Copy chunk size, so a stop is noticed within one chunk.
 const CHUNK: u64 = 64 * 1024 * 1024;
-/// Extension the engine gives to the files it encrypts.
 pub const SEALED: &str = ".gpg";
 /// Copies handed to the engine at once.
 const SEALED_AT_ONCE: usize = 500;
@@ -72,7 +69,6 @@ pub struct Sealer<'a> {
     pending: Mutex<Vec<Pending>>,
 }
 
-/// An original waiting for the engine.
 #[derive(Debug, Clone)]
 struct Pending {
     folder: String,
@@ -101,7 +97,6 @@ impl<'a> Sealer<'a> {
         &self.lock
     }
 
-    /// Adds a copy and tells whether the group is full.
     fn add(&self, copy: Pending, destination: &Path) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.push(copy);
@@ -122,7 +117,6 @@ impl<'a> Sealer<'a> {
     }
 }
 
-/// An original ready for the engine, with both paths as the engine resolves them.
 struct Ready {
     copy: Pending,
     source: PathBuf,
@@ -131,13 +125,11 @@ struct Ready {
     previous: Option<(PathBuf, PathBuf)>,
 }
 
-/// A copy written, by the destination path it was recorded with.
 struct Written {
     ready: Ready,
     destination: String,
 }
 
-/// Copies ready for the engine, and what kept the others.
 struct Prepared {
     ready: Vec<Ready>,
     errors: Vec<String>,
@@ -148,7 +140,6 @@ fn is_sealed(name: &str) -> bool {
     name.ends_with(SEALED)
 }
 
-/// Destination path of the encrypted copy of a file copied to `plain`.
 pub fn sealed_of(plain: &str) -> String {
     if is_sealed(plain) {
         plain.to_owned()
@@ -163,9 +154,8 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     Some(folder.join(path.file_name()?))
 }
 
-/// Creates the folder of each encrypted copy, resolves both paths as the engine does, and sets
-/// aside the encrypted copy it replaces, which the engine never overwrites. That copy comes back
-/// if the new one is not written.
+/// Resolves the paths as the engine does and sets aside the encrypted copy to replace, which the
+/// engine never overwrites. It comes back if the new one is not written.
 fn prepare(destination: &Path, batch: Vec<Pending>) -> Prepared {
     let mut prepared = Prepared {
         ready: Vec::new(),
@@ -229,8 +219,7 @@ fn discard(path: &Path, place: &Path, trash: Option<&Trash>) -> io::Result<()> {
     }
 }
 
-/// Moves to the trash the encrypted copy that a new copy replaced, and the readable copy the rule
-/// had left under the plain name.
+/// Moves to the trash the encrypted copy replaced and the readable one left under the plain name.
 fn retire(written: &Written, destination: &Path, trash: Option<&Trash>) -> Vec<String> {
     let mut errors = Vec::new();
     if let Some((aside, sealed)) = &written.ready.previous {
@@ -257,17 +246,14 @@ enum Plan {
     Skip,
     /// The destination file at this path is already its copy and only gets recorded.
     Adopt(String),
-    /// Copied to this destination path.
     Copy(String),
 }
 
-/// First free numbered name beside a taken one, like `report (1).pdf`. A dangling link counts as
-/// taken, so it is never replaced.
+/// Like `report (1).pdf`. A dangling link counts as taken, so it is never replaced.
 pub fn free_name(folder: &Path, name: &str) -> String {
     free_name_beside(folder, name, false)
 }
 
-/// Free numbered name that is also free once encrypted, when `sealed`.
 fn free_name_beside(folder: &Path, name: &str, sealed: bool) -> String {
     let free = |candidate: &str| fs::symlink_metadata(folder.join(candidate)).is_err();
     numbered(name, |candidate| {
@@ -291,7 +277,6 @@ fn failure(source: &Path, what: &str, error: io::Error) -> Stop {
     Stop::Failed(format!("{} {what}: {error}", source.display()))
 }
 
-/// Copies the original into a temporary file, keeping its permissions and time.
 fn write_temporary(source: &Path, temporary: &Path, cancel: &AtomicBool) -> Result<(), Stop> {
     let failed = |what: &str, error: io::Error| failure(source, what, error);
     let mut input = File::open(source).map_err(|error| failed("cannot be read", error))?;
@@ -323,8 +308,8 @@ fn write_temporary(source: &Path, temporary: &Path, cancel: &AtomicBool) -> Resu
     Ok(())
 }
 
-/// Copies a file into place through a temporary file beside the target, with the time and
-/// permissions of the original and an optional comparison, then renames it over the target.
+/// Copies through a temporary file beside the target, renamed over it at the end, with an optional
+/// comparison.
 pub fn copy_file(
     source: &Path,
     target: &Path,
@@ -410,8 +395,7 @@ fn same_bytes(left: &Path, right: &Path, cancel: &AtomicBool) -> Result<bool, St
     }
 }
 
-/// Removes a copy, through the trash when available, and then the folders it leaves empty up to the
-/// destination.
+/// Uses the trash when available, then removes the folders left empty up to the destination.
 fn remove_copy(destination: &Path, relative: &str, trash: Option<&Trash>) -> io::Result<()> {
     let path = destination.join(relative);
     let removed = match trash {
@@ -530,8 +514,8 @@ impl Place for Sync<'_> {
 }
 
 impl Sync<'_> {
-    /// Runs the whole origin, or only the trees and folders affected by a real-time change. The
-    /// copies still waiting for the engine are encrypted, or removed, whatever the outcome.
+    /// Runs the whole origin, or only what a real-time change touched. The copies waiting for the
+    /// engine are always encrypted or removed at the end.
     pub async fn run_parts(
         &self,
         in_place: bool,
@@ -557,7 +541,6 @@ impl Sync<'_> {
         Ok(())
     }
 
-    /// Path written in clear for a recorded copy, the encrypted name without its extension.
     fn plain_of<'r>(&self, destination: &'r str, name: &str) -> &'r str {
         if self.seal.is_none() || is_sealed(name) {
             return destination;
@@ -575,10 +558,9 @@ impl Sync<'_> {
                     .exists())
     }
 
-    /// Plans an origin file. It keeps an unchanged copy, adopts an identical file, updates a
-    /// mirror's own copy or resolves a name conflict. An encrypting rule never adopts, since an
-    /// encrypted file cannot be compared with its original, and writes again in place the copies
-    /// it made in clear or with another key.
+    /// Keeps an unchanged copy, adopts an identical file, updates the copy of a mirror or resolves
+    /// a name conflict. An encrypting rule never adopts, since an encrypted file cannot be compared
+    /// with its original.
     fn plan(&self, folder: &str, entry: &Entry, facts: &Facts, record: Option<&Record>) -> Plan {
         let name = self.rename.map_or_else(
             || entry.name.clone(),
@@ -621,9 +603,8 @@ impl Sync<'_> {
         }
     }
 
-    /// Hands the waiting originals to the engine and records the copies it wrote. An original the
-    /// engine finds already encrypted is copied as it is. A copy not written leaves the previous
-    /// one in place.
+    /// Hands the waiting originals to the engine and records the copies it wrote. A copy not
+    /// written leaves the previous one in place.
     async fn flush(&self) -> Result<(), Stop> {
         let Some(seal) = self.seal else {
             return Ok(());
@@ -706,7 +687,6 @@ impl Sync<'_> {
         self.settle(written, missed).await
     }
 
-    /// Copies an original the engine found already encrypted under its plain name.
     async fn copy_as_it_is(&self, copy: &Pending) -> Result<Result<(), String>, Stop> {
         let (source, target) = (copy.source.clone(), self.destination.join(&copy.plain));
         let (verify, cancel, trash) = (self.verify, Arc::clone(self.cancel), self.trash.cloned());
@@ -722,8 +702,7 @@ impl Sync<'_> {
         })
     }
 
-    /// Retires the copies the written ones replaced, and puts back those that copies not written
-    /// were meant to replace.
+    /// Retires the replaced copies, and puts back those whose replacement was not written.
     async fn settle(&self, written: Vec<Written>, missed: Vec<Ready>) -> Result<(), Stop> {
         let (destination, trash) = (self.destination.to_path_buf(), self.trash.cloned());
         let errors = blocking(move || {

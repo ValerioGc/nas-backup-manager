@@ -893,7 +893,6 @@ async fn refuses_an_encrypting_rule_without_a_usable_password_or_engine() {
     assert!(listed(&state).await.is_empty());
 }
 
-/// Requests about rule keys the fake engine received.
 fn key_requests(seen: &std::sync::Mutex<Vec<String>>, method: &str) -> Vec<String> {
     seen.lock()
         .expect("seen")

@@ -80,7 +80,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Lists the names of the disks that hold rule folders, empty when the registry cannot be read.
 async fn volumes(State(state): State<AppState>) -> Json<Vec<files::storage::VolumeName>> {
     Json(
         state
@@ -154,8 +153,7 @@ async fn open_database(path: &Path) -> Result<(SqlitePool, Arc<Aes256Gcm>), Fail
     Ok((pool, cipher))
 }
 
-/// Uses `NAS_UI_DIR` when set, then the packaged `dist` beside the binary, then the repository
-/// build.
+/// `NAS_UI_DIR`, then the packaged `dist` beside the binary, then the repository build.
 fn ui_dir_for(
     configured: Option<PathBuf>,
     executable: Result<PathBuf, String>,

@@ -1,5 +1,5 @@
-//! Passwords of file operations are encrypted with AES-256-GCM under a key stored next to the
-//! database and readable only by the app.
+//! Passwords of file operations, encrypted with AES-256-GCM under a key next to the database,
+//! readable only by the app.
 
 use crate::ApiError;
 use aes_gcm::{

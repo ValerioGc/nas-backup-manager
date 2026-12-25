@@ -1,5 +1,5 @@
 //! File filters of a rule. A file is taken when it matches an including filter, or there is none,
-//! and no excluding filter. Reference days are read once per run in NAS local time.
+//! and no excluding filter.
 
 use crate::rules::OriginFilter;
 use std::{
@@ -12,7 +12,6 @@ pub const DATE_VALUES: [&str; 5] = ["today", "yesterday", "lastWeek", "lastMonth
 const MAX_EXTENSIONS: usize = 32;
 const MAX_MEGABYTES: f64 = 1_000_000_000.0;
 
-/// Reference days for date conditions, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Clock {
     pub today: i64,
@@ -130,7 +129,6 @@ pub fn normalize_extensions(value: &str) -> Result<String, String> {
     Ok(extensions.join(","))
 }
 
-/// Converts a filter size in MB to bytes.
 fn megabytes(value: &str) -> Option<u64> {
     let megabytes: f64 = value.trim().replace(',', ".").parse().ok()?;
     (megabytes.is_finite() && (0.0..=MAX_MEGABYTES).contains(&megabytes))
@@ -193,10 +191,8 @@ pub fn compile(filters: &[OriginFilter], clock: &Clock) -> Result<Filters, Strin
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
     pub size: u64,
-    /// Unix seconds.
     pub modified: i64,
-    /// Unix seconds, falling back to the modification time where the filesystem does not record
-    /// creation.
+    /// Unix seconds, the modification time where the filesystem does not record the creation.
     pub created: i64,
 }
 
@@ -253,7 +249,6 @@ impl Filters {
     }
 }
 
-/// Matches a name against a pattern where `*` is any text and `?` is one character.
 pub fn glob(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();
