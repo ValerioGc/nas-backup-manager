@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "backend:dev": "nas-base-app backend-dev",
-    "build": "npm run type-check && vite build --configLoader runner --config vite.config.axum.ts",
+    "build": "npm run type-check && vite build --config vite.config.axum.ts",
     "type-check": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.vitest.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint . && nas-base-app lock --check",
     "format": "prettier --write . && eslint . --fix && nas-base-app format-sfc",
