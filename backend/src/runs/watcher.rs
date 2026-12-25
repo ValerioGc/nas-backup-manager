@@ -36,6 +36,12 @@ const CLOUD_SETTLE: Duration = Duration::from_secs(2 * 60);
 #[cfg(test)]
 const CLOUD_SETTLE: Duration = SETTLE;
 const CLOUD_LONGEST: Duration = Duration::from_secs(15 * 60);
+/// Longest time a cloud rule goes without a run on the whole origin, which finds the copies removed
+/// from the cloud disk.
+#[cfg(not(test))]
+const CLOUD_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+#[cfg(test)]
+const CLOUD_CHECK: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -166,6 +172,7 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
     } else {
         (SETTLE, LONGEST)
     };
+    let mut check = Instant::now() + CLOUD_CHECK;
     loop {
         // A run the cloud disk stopped starts over on the whole origin, changes included.
         while again {
@@ -173,7 +180,14 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
             while changes.try_recv().is_ok() {}
             again = Runner::run_and_wait(&runner, &id, None).await;
         }
-        let Some(first) = changes.recv().await else {
+        let first = if watched.cloud {
+            tokio::time::timeout_at(check, changes.recv())
+                .await
+                .unwrap_or(Some(Change::Everything))
+        } else {
+            changes.recv().await
+        };
+        let Some(first) = first else {
             return;
         };
         let mut paths: HashSet<String> = HashSet::new();
@@ -193,6 +207,10 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
             }
         }
         everything |= overflowed.swap(false, Ordering::Relaxed);
+        everything |= watched.cloud && Instant::now() >= check;
+        if everything {
+            check = Instant::now() + CLOUD_CHECK;
+        }
         let changed = (!everything).then(|| paths.into_iter().collect());
         again = Runner::run_and_wait(&runner, &id, changed).await;
     }

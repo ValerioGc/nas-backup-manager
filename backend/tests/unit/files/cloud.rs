@@ -81,6 +81,14 @@ impl Bench {
         (last.message.unwrap_or(last.status), uploads)
     }
 
+    /// Makes the last comparison with the cloud disk too old to be trusted.
+    async fn check_again(&self) {
+        sqlx::query("UPDATE backup_rules SET cloud_checked_at = 0")
+            .execute(self.state.runner.database())
+            .await
+            .expect("saved");
+    }
+
     fn forget(&self, relative: &str) {
         std::fs::remove_file(self.disks.path().join(relative)).expect("removed");
     }
@@ -220,6 +228,15 @@ async fn a_copy_removed_from_the_cloud_comes_back() {
     assert_eq!(bench.run(true).await, ("ok".to_owned(), 1));
     assert_eq!(bench.cloud().paths(), ALL);
 
+    // Once a day an automatic run compares every folder as well.
+    let file = id("a.jpg");
+    bench.cloud().remove(&file);
+    assert_eq!(bench.run(false).await.1, 0);
+    bench.check_again().await;
+    assert_eq!(bench.run(false).await, ("ok".to_owned(), 1));
+    assert_eq!(bench.run(false).await.1, 0);
+    assert_eq!(bench.cloud().paths(), ALL);
+
     // The whole folder is noticed by an automatic run too.
     let folder = id("photos");
     bench.cloud().remove(&folder);
@@ -340,5 +357,18 @@ async fn a_rule_without_a_schedule_follows_the_changes_and_waits_for_the_connect
     }
     bench.disks.write("Photos/new.jpg", "new");
     arrives("Backup/photos/new.jpg").await;
+
+    // Without any change, a copy removed from the cloud disk still comes back.
+    while bench.state.runner.is_running("rule") {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let removed = {
+        let cloud = bench.cloud();
+        let file = cloud.files.iter().find(|file| file.name == "a.jpg");
+        file.expect("file").id.clone()
+    };
+    bench.cloud().remove(&removed);
+    bench.check_again().await;
+    arrives("Backup/photos/a.jpg").await;
     watcher.abort();
 }

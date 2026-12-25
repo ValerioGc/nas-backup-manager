@@ -40,6 +40,9 @@ const RUNS_AT_ONCE: usize = 2;
 pub const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
 #[cfg(test)]
 pub const TRY_AGAIN: Duration = Duration::from_millis(300);
+/// Time a comparison with the cloud disk is trusted. Shorter than a day, so that the runs of a daily
+/// rule always compare.
+const CHECKED_FOR_MS: i64 = 20 * 60 * 60 * 1000;
 /// Interval of progress reports and launcher stop checks.
 const REPORT: Duration = Duration::from_secs(3);
 /// Time given to runs to stop when the app shuts down.
@@ -544,6 +547,7 @@ impl Runner {
             .await
             .map_err(refused)?;
         self.same_folder(&rule.id, &top).await?;
+        let thorough = changed.is_none() && (by_hand || self.check_due(&rule.id).await?);
         let copy = CloudCopy {
             scope: Scope {
                 db: &self.database,
@@ -559,10 +563,17 @@ impl Runner {
             filters: &filters,
             rename: rule.operation_configurations.batch_rename.as_ref(),
             seal,
-            thorough: by_hand,
+            thorough,
             places: Places::starting(top, room),
         };
         copy.run(changed).await?;
+        if thorough {
+            sqlx::query("UPDATE backup_rules SET cloud_checked_at = ? WHERE id = ?")
+                .bind(now_ms())
+                .bind(&rule.id)
+                .execute(&self.database)
+                .await?;
+        }
         if let Some(seal) = &copy.seal {
             let kept = match self.launcher.key_file(&seal.lock).await {
                 Ok(content) => copy.keep_key_file(&content).await,
@@ -596,6 +607,16 @@ impl Runner {
         }
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Tells whether the copies of a cloud rule were not compared with the cloud disk for a day.
+    async fn check_due(&self, rule: &str) -> Result<bool, sqlx::Error> {
+        let last: Option<i64> =
+            sqlx::query_scalar("SELECT cloud_checked_at FROM backup_rules WHERE id = ?")
+                .bind(rule)
+                .fetch_one(&self.database)
+                .await?;
+        Ok(last.is_none_or(|last| (now_ms() - last).abs() >= CHECKED_FOR_MS))
     }
 
     /// Copies a run may remove, any number when started by hand.
