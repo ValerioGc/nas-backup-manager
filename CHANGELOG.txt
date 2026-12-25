@@ -2,6 +2,12 @@
 
 All notable changes to nas-backup-manager are documented in this file.
 
+## [0.9.6]
+
+### Changed
+
+- Maintenance release.
+
 ## [0.9.5]
 
 ### Added
