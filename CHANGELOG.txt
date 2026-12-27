@@ -2,6 +2,12 @@
 
 All notable changes to nas-backup-manager are documented in this file.
 
+## [0.9.7]
+
+### Added
+
+- Enhance backup rules and operations.
+
 ## [0.9.6]
 
 ### Changed
