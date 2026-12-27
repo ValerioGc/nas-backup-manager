@@ -5,6 +5,7 @@ import { useNasLauncherContext } from '@/composables/useNasLauncherContext';
 import { minuteOf, NasSwitch, offAt, randomUuid } from '@valeriogc/nas-base-app';
 import { scheduleWeekdays, usePowerSchedule } from '@/composables/usePowerSchedule';
 import {
+  everyFile,
   filtersComplete,
   isRealTime,
   readEncryptionReady,
@@ -18,6 +19,7 @@ import OriginFilteringStep from '@/components/rules/steps/OriginFilteringStep.vu
 import ScheduleStep from '@/components/rules/steps/ScheduleStep.vue';
 import FileOperationsStep from '@/components/rules/steps/FileOperationsStep.vue';
 import DestinationOptionsStep from '@/components/rules/steps/DestinationOptionsStep.vue';
+import SummaryStep from '@/components/rules/steps/SummaryStep.vue';
 import arrowLeft from '@/assets/icons/arrow-left.svg?url';
 import arrowRight from '@/assets/icons/arrow-right.svg?url';
 
@@ -62,7 +64,7 @@ function formOf(rule: BackupRule | null): RuleForm {
       ? { ...rule.schedule }
       : { frequency: 'daily', time: '', weekday: null, day: null, month: null },
     realTime: rule?.type === 'cloud' && isRealTime(rule),
-    filters: rule ? rule.filters.map((filter) => ({ ...filter })) : [],
+    filters: rule?.filters.length ? rule.filters.map((filter) => ({ ...filter })) : [everyFile()],
     operations: rule ? [...rule.operations] : [],
     operationConfigurations: rule
       ? { ...rule.operationConfigurations }
@@ -93,7 +95,10 @@ onMounted(async () => {
   saved.value = JSON.stringify(encrypted(formOf(null)));
 });
 
-const steps = computed(() => stepsBySection[props.section]);
+/** A new rule is reviewed before it is saved. */
+const steps = computed<StepId[]>(() =>
+  props.initial ? stepsBySection[props.section] : [...stepsBySection[props.section], 'summary'],
+);
 const step = computed(() => steps.value[currentStep.value - 1]);
 const isLast = computed(() => currentStep.value === steps.value.length);
 const cloud = computed(() => props.section === 'cloud');
@@ -126,6 +131,7 @@ const ready = computed<Record<StepId, boolean>>(() => {
       (!sameDestination || operations.length > 0) &&
       !(operations.includes('encrypt') && (sameDestination || operations.includes('archive'))),
     destination: cloud.value || form.value.duplicateResolution !== null,
+    summary: true,
   };
 });
 const canContinue = computed(() => ready.value[step.value]);
@@ -246,6 +252,7 @@ function saveRule() {
         :in-place="form.sameDestination"
         :cloud="cloud"
       />
+      <SummaryStep v-else-if="step === 'summary'" :rule="form" :section="section" />
     </div>
 
     <footer class="rule_footer">

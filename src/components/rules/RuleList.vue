@@ -89,7 +89,6 @@ function confirmDelete(keyPassword = '') {
     :add-label="t.add"
     :empty-icon="emptyIcon"
     :empty-title="t.emptySections[section]"
-    :empty-description="t.emptyDescription"
     :actions-label="t.columns.actions"
     :can-add="canAdd"
     @add="emit('add')"

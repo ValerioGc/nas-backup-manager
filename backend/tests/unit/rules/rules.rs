@@ -61,6 +61,8 @@ fn archive() -> ArchiveConfiguration {
         password: "archive-secret".to_owned(),
         encrypt_file_info: true,
         verify_archive: true,
+        scope: ArchiveScope::Folder,
+        max_part_mb: None,
     }
 }
 
@@ -241,6 +243,40 @@ async fn edits_a_rule_keeping_its_password_and_forgetting_its_copies_when_its_fo
         "same folders: the copies are still its own"
     );
 
+    let written = || async {
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT archive_path, archive_fingerprint FROM backup_rules WHERE id = 'edited'",
+        )
+        .fetch_one(&state.database)
+        .await
+        .expect("archive")
+    };
+    let made = "UPDATE backup_rules SET archive_path = 'daily.7z', archive_fingerprint = '1'";
+    sqlx::query(made)
+        .execute(&state.database)
+        .await
+        .expect("an archive");
+    let mut divided = renamed.clone();
+    divided
+        .operation_configurations
+        .archive
+        .as_mut()
+        .unwrap()
+        .max_part_mb = Some(700);
+    let _ = update_rule(
+        State(state.clone()),
+        UrlPath("edited".to_owned()),
+        Json(divided),
+    )
+    .await
+    .expect("divided");
+    assert_eq!(copies().await, 1);
+    assert_eq!(
+        written().await,
+        (Some("daily.7z".to_owned()), None),
+        "the archive stays of the rule and is written again"
+    );
+
     let mut moved = renamed.clone();
     moved.folders.destination = Some("/Backup/elsewhere".to_owned());
     let _ = update_rule(
@@ -251,6 +287,7 @@ async fn edits_a_rule_keeping_its_password_and_forgetting_its_copies_when_its_fo
     .await
     .expect("moved");
     assert_eq!(copies().await, 0);
+    assert_eq!(written().await, (None, None));
 
     let wrong = update_rule(
         State(state.clone()),
@@ -1076,4 +1113,99 @@ fn names_the_refusals_of_the_engine_about_keys() {
         key_refusal("busy").message,
         "The encryption engine refused the key (busy)."
     );
+}
+
+#[test]
+fn an_archive_is_whole_unless_the_rule_says_otherwise() {
+    let saved: ArchiveConfiguration = serde_json::from_value(serde_json::json!({
+        "archiveName": "daily",
+        "password": "pw",
+        "encryptFileInfo": true,
+        "verifyArchive": false
+    }))
+    .expect("a rule saved before");
+    assert_eq!(saved.scope, ArchiveScope::Folder);
+    assert_eq!(saved.max_part_mb, None);
+
+    let rule = |archive: ArchiveConfiguration| BackupRule {
+        operations: vec![FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(archive),
+            ..FileOperationConfigurations::default()
+        },
+        ..scheduled_rule("archive")
+    };
+    let divided = |size| ArchiveConfiguration {
+        max_part_mb: Some(size),
+        ..archive()
+    };
+    let each_file = ArchiveConfiguration {
+        archive_name: String::new(),
+        scope: ArchiveScope::Files,
+        ..archive()
+    };
+    for size in [10, 4000, 1_000_000] {
+        validate_rule(&rule(divided(size))).expect("a size");
+    }
+    for size in [0, 9, 1_000_001, u64::MAX] {
+        assert!(validate_rule(&rule(divided(size))).is_err(), "{size}");
+    }
+    validate_rule(&rule(each_file.clone())).expect("no name needed");
+    let in_place = BackupRule {
+        rule_type: "rtl".to_owned(),
+        schedule: None,
+        same_destination: true,
+        sync_mode: SyncMode::Copy,
+        folders: RuleFolders {
+            origin: Some("/Photos".to_owned()),
+            destination: None,
+            cloud: None,
+        },
+        ..rule(each_file)
+    };
+    validate_rule(&in_place).expect("beside the originals");
+}
+
+#[test]
+fn a_mirror_keeps_its_records_when_only_the_form_of_its_archives_changes() {
+    let rule = |archive: ArchiveConfiguration, sync_mode| BackupRule {
+        operations: vec![FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(archive),
+            ..FileOperationConfigurations::default()
+        },
+        sync_mode,
+        ..scheduled_rule("archive")
+    };
+    let mirror = |archive| rule(archive, SyncMode::Mirror);
+    let files = ArchiveConfiguration {
+        archive_name: String::new(),
+        scope: ArchiveScope::Files,
+        ..archive()
+    };
+    let named = ArchiveConfiguration {
+        archive_name: "other".to_owned(),
+        ..archive()
+    };
+    let current = mirror(archive());
+    assert_eq!(records_after(&current, &current), Records::Keep);
+    assert_eq!(
+        records_after(&mirror(files.clone()), &current),
+        Records::Keep
+    );
+    assert_eq!(records_after(&current, &mirror(files)), Records::Keep);
+    assert_eq!(records_after(&mirror(named), &current), Records::Forget);
+    assert_eq!(
+        records_after(&rule(archive(), SyncMode::Copy), &current),
+        Records::Forget
+    );
+    let divided = ArchiveConfiguration {
+        max_part_mb: Some(100),
+        ..archive()
+    };
+    assert_eq!(
+        records_after(&mirror(divided.clone()), &current),
+        Records::Renew
+    );
+    assert_ne!(recipe(&mirror(divided)), recipe(&current));
 }

@@ -9,7 +9,7 @@
 
 use crate::{
     files::{
-        storage,
+        naming, storage,
         sync::{numbered, sealed_of, SEALED},
         walk::{blocking, join, parent_of, Copied, Entry, Place, Record, Scope, Stop},
     },
@@ -20,7 +20,7 @@ use crate::{
     },
     rules::{
         filters::{Facts, Filters},
-        rename, BatchRenameConfiguration,
+        BatchRenameConfiguration,
     },
 };
 use std::{
@@ -143,10 +143,9 @@ impl Place for CloudCopy<'_> {
             if kept.is_some() && current(entry, &facts) {
                 continue;
             }
-            let plain = self.rename.map_or_else(
-                || entry.name.clone(),
-                |rename| rename::renamed(&entry.name, rename),
-            );
+            let source = self.scope.origin.join(join(folder, &entry.name));
+            let plain =
+                naming::name_of(self.rename, &entry.name, source, self.scope.progress).await?;
             let name = if lock.is_some() {
                 sealed_of(&plain)
             } else {

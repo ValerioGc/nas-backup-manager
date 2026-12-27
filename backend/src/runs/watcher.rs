@@ -4,10 +4,11 @@
 use crate::{
     files::{
         archive,
+        seven_zip::is_archive,
         trash::TRASH,
         walk::{self, TEMPORARY},
     },
-    rules,
+    rules::{self, ArchiveScope},
     runs::runner::{Runner, TRY_AGAIN},
 };
 use notify::{
@@ -51,8 +52,19 @@ const QUEUE: usize = 8192;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Watched {
     origin: String,
-    own: Option<String>,
+    own: Option<Own>,
     cloud: bool,
+    /// Another value starts the rule again from its whole origin.
+    recipe: String,
+}
+
+/// Archives an in-place rule writes in its own origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Own {
+    /// The archive of the folder, with its name.
+    Folder(String),
+    /// One beside each file.
+    Files,
 }
 
 enum Change {
@@ -75,12 +87,19 @@ async fn wanted(runner: &Runner) -> HashMap<String, Watched> {
                     rule.operation_configurations
                         .archive
                         .as_ref()
-                        .map(|archive| archive.archive_name.trim().to_owned())
+                        .map(|archive| match archive.scope {
+                            ArchiveScope::Folder => {
+                                Own::Folder(archive.archive_name.trim().to_owned())
+                            }
+                            ArchiveScope::Files => Own::Files,
+                        })
                 })
                 .flatten();
+            let recipe = rules::recipe(&rule);
             Some((
                 rule.id,
                 Watched {
+                    recipe,
                     origin: rule.folders.origin?,
                     own,
                     cloud: rule.folders.cloud.is_some(),
@@ -116,11 +135,17 @@ pub async fn run(runner: Arc<Runner>) {
 }
 
 /// Tells whether a changed path comes from the rule itself, its temporary files or its archive.
-fn ignored(relative: &str, own: Option<&str>) -> bool {
+fn ignored(relative: &str, own: Option<&Own>) -> bool {
     relative
         .split('/')
         .any(|part| part.starts_with(TEMPORARY) || part.starts_with(TRASH))
-        || own.is_some_and(|archive| !relative.contains('/') && archive::is_own(relative, archive))
+        || match own {
+            Some(Own::Folder(archive)) => {
+                !relative.contains('/') && archive::is_own(relative, archive)
+            }
+            Some(Own::Files) => is_archive(relative),
+            None => false,
+        }
 }
 
 /// Waits until the origin of the rule is available, retrying while its disk is missing.
@@ -217,7 +242,7 @@ async fn follow(runner: Arc<Runner>, id: String, watched: Watched) {
 /// Inotify watch of an origin, reporting changes as paths relative to it.
 async fn watch(
     origin: &Path,
-    own: Option<String>,
+    own: Option<Own>,
     sender: mpsc::Sender<Change>,
     overflowed: Arc<AtomicBool>,
 ) -> Result<notify::RecommendedWatcher, String> {
@@ -233,7 +258,7 @@ async fn watch(
                     .paths
                     .iter()
                     .filter_map(|path| walk::relative_to(&root, path))
-                    .filter(|relative| !ignored(relative, own.as_deref()))
+                    .filter(|relative| !ignored(relative, own.as_ref()))
                     .collect();
                 if paths.is_empty() {
                     return;

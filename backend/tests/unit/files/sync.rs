@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     rules::{
         filters::{compile, Clock},
-        OriginFilter,
+        ArchiveConfiguration, ArchiveScope, OriginFilter,
     },
     test_support::{database, fake_engine, Engine, Scratch},
 };
@@ -68,6 +68,7 @@ impl Bench {
             trash: None,
             removable: u64::MAX,
             seal: None,
+            pack: None,
         }
     }
 
@@ -821,4 +822,342 @@ async fn an_original_encrypted_under_a_plain_name_is_copied_once() {
     let (outcome, progress) = bench.sealed(&socket, true).await;
     assert_eq!(outcome, Ok(()));
     assert_eq!(copied(&progress), 0);
+}
+
+fn each_file(password: &str) -> ArchiveConfiguration {
+    ArchiveConfiguration {
+        archive_name: String::new(),
+        password: password.to_owned(),
+        encrypt_file_info: false,
+        verify_archive: true,
+        scope: ArchiveScope::Files,
+        max_part_mb: None,
+    }
+}
+
+/// Runs a rule that archives each file and returns how many it wrote.
+async fn pack(
+    bench: &Bench,
+    links: &Scratch,
+    seven_zip: &str,
+    password: &str,
+    rename: Option<&BatchRenameConfiguration>,
+    resolution: DuplicateResolution,
+) -> (Result<(), Stop>, Progress) {
+    let options = each_file(password);
+    let packer = Packer {
+        seven_zip,
+        links: links.path(),
+        options: &options,
+        cancel: &bench.cancel,
+    };
+    let filters = Filters::default();
+    let progress = Progress::default();
+    let outcome = {
+        let mut sync = bench.sync(&filters, &progress);
+        sync.pack = Some(&packer);
+        sync.rename = rename;
+        sync.resolution = resolution;
+        sync.run_parts(false, None).await
+    };
+    (outcome, progress)
+}
+
+/// The content of the only file of an archive, `None` when the password does not open it.
+fn unpacked(bench: &Bench, archive: &str, password: &str, name: &str) -> Option<String> {
+    let output = std::process::Command::new("7z")
+        .args(["x", "-so", "-spd"])
+        .arg(format!("-p{password}"))
+        .arg("--")
+        .arg(bench.destination.path().join(archive))
+        .arg(name)
+        .output()
+        .expect("7z");
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn has_seven_zip() -> bool {
+    std::process::Command::new("7z")
+        .arg("i")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+#[tokio::test]
+async fn archives_each_file_once_and_again_when_it_or_the_password_changes() {
+    if !has_seven_zip() {
+        return;
+    }
+    let bench = Bench::new().await;
+    let links = Scratch::new("sync-links");
+    bench.origin.write("Photos/a.jpg", "a");
+    bench.origin.write("-odd *name?.txt", "odd");
+    bench.origin.write("ready.7z", "not encrypted");
+    bench
+        .destination
+        .write("Photos/a.jpg", "a readable copy of someone else");
+
+    let (outcome, progress) = pack(
+        &bench,
+        &links,
+        "7z",
+        "one",
+        None,
+        DuplicateResolution::Overwrite,
+    )
+    .await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(progress.errors(), Vec::<String>::new());
+    assert_eq!(copied(&progress), 3);
+    let open =
+        |archive: &str, password: &str, name: &str| unpacked(&bench, archive, password, name);
+    assert_eq!(
+        open("Photos/a.jpg.7z", "one", "a.jpg").as_deref(),
+        Some("a")
+    );
+    assert_eq!(open("Photos/a.jpg.7z", "two", "a.jpg"), None);
+    assert_eq!(
+        open("-odd *name?.txt.7z", "one", "-odd *name?.txt").as_deref(),
+        Some("odd")
+    );
+    assert_eq!(
+        open("ready.7z.7z", "one", "ready.7z").as_deref(),
+        Some("not encrypted")
+    );
+    assert_eq!(
+        bench.copy("Photos/a.jpg").as_deref(),
+        Some("a readable copy of someone else")
+    );
+
+    let (_, again) = pack(
+        &bench,
+        &links,
+        "7z",
+        "one",
+        None,
+        DuplicateResolution::Overwrite,
+    )
+    .await;
+    assert_eq!(copied(&again), 0);
+
+    sqlx::query("UPDATE rule_files SET sealed_with = NULL")
+        .execute(&bench.db)
+        .await
+        .expect("renewed");
+    let (_, renewed) = pack(
+        &bench,
+        &links,
+        "7z",
+        "two",
+        None,
+        DuplicateResolution::Overwrite,
+    )
+    .await;
+    assert_eq!(copied(&renewed), 3);
+    assert_eq!(
+        open("Photos/a.jpg.7z", "two", "a.jpg").as_deref(),
+        Some("a")
+    );
+
+    fs::remove_file(bench.origin.path().join("ready.7z")).expect("gone");
+    let (outcome, _) = pack(
+        &bench,
+        &links,
+        "7z",
+        "two",
+        None,
+        DuplicateResolution::Overwrite,
+    )
+    .await;
+    assert_eq!(outcome, Ok(()));
+    assert!(!bench.destination.path().join("ready.7z.7z").exists());
+}
+
+#[tokio::test]
+async fn an_archive_of_a_file_takes_the_new_name_and_never_replaces_another_by_itself() {
+    if !has_seven_zip() {
+        return;
+    }
+    let bench = Bench::new().await;
+    let links = Scratch::new("sync-links");
+    bench.origin.write("a.txt", "a");
+    bench.destination.write("bak_a.txt.7z", "someone else");
+    let rename = BatchRenameConfiguration {
+        filename: "x".to_owned(),
+        separator: "_".to_owned(),
+        prefix: "bak".to_owned(),
+        position: "prefix".to_owned(),
+    };
+
+    let (_, left) = pack(
+        &bench,
+        &links,
+        "7z",
+        "one",
+        Some(&rename),
+        DuplicateResolution::Ignore,
+    )
+    .await;
+    assert_eq!(copied(&left), 0);
+
+    let (outcome, _) = pack(
+        &bench,
+        &links,
+        "7z",
+        "one",
+        Some(&rename),
+        DuplicateResolution::Copy,
+    )
+    .await;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(bench.copy("bak_a.txt.7z").as_deref(), Some("someone else"));
+    assert_eq!(
+        unpacked(&bench, "bak_a (1).txt.7z", "one", "bak_a.txt").as_deref(),
+        Some("a")
+    );
+}
+
+#[tokio::test]
+async fn an_archive_that_fails_leaves_the_previous_one_and_no_temporary_file() {
+    let bench = Bench::new().await;
+    let links = Scratch::new("sync-links");
+    bench.origin.write("a.txt", "a");
+    bench.destination.write("a.txt.7z", "previous");
+    let failing = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/unit/fixtures/failing-7z"
+    );
+    let (outcome, progress) = pack(
+        &bench,
+        &links,
+        failing,
+        "one",
+        None,
+        DuplicateResolution::Overwrite,
+    )
+    .await;
+    assert_eq!(outcome, Ok(()));
+    assert!(progress.errors()[0].contains("disk full"));
+    assert_eq!(bench.copy("a.txt.7z").as_deref(), Some("previous"));
+    assert_eq!(
+        fs::read_dir(bench.destination.path())
+            .expect("folder")
+            .count(),
+        1
+    );
+    assert_eq!(bench.records().await, Vec::new());
+}
+
+#[tokio::test]
+async fn divides_the_archive_of_a_large_file_and_removes_every_piece() {
+    if !has_seven_zip() {
+        return;
+    }
+    let bench = Bench::new().await;
+    let links = Scratch::new("sync-links");
+    let mut seed = 1_u64;
+    let noise: Vec<u8> = (0..2_500_000)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u8
+        })
+        .collect();
+    fs::create_dir_all(bench.origin.path().join("Video")).expect("folder");
+    fs::write(bench.origin.path().join("Video/a.mkv"), noise).expect("video");
+    let options = ArchiveConfiguration {
+        max_part_mb: Some(1),
+        ..each_file("one")
+    };
+    let packer = Packer {
+        seven_zip: "7z",
+        links: links.path(),
+        options: &options,
+        cancel: &bench.cancel,
+    };
+    let filters = Filters::default();
+    let run = || async {
+        let progress = Progress::default();
+        let mut sync = bench.sync(&filters, &progress);
+        sync.pack = Some(&packer);
+        assert_eq!(sync.run_parts(false, None).await, Ok(()));
+        copied(&progress)
+    };
+    assert_eq!(run().await, 1);
+    let piece = |number: usize| {
+        bench
+            .destination
+            .path()
+            .join(format!("Video/a.mkv.7z.00{number}"))
+    };
+    assert!(piece(1).is_file() && piece(2).is_file() && piece(3).is_file());
+    assert_eq!(run().await, 0);
+
+    fs::remove_file(bench.origin.path().join("Video/a.mkv")).expect("gone");
+    run().await;
+    assert!(!piece(1).exists() && !piece(2).exists() && !piece(3).exists());
+}
+
+#[tokio::test]
+async fn archives_each_file_beside_its_original_without_archiving_the_archives() {
+    if !has_seven_zip() {
+        return;
+    }
+    let bench = Bench::new().await;
+    let links = Scratch::new("sync-links");
+    bench.origin.write("sub/a.txt", "a");
+    let options = each_file("one");
+    let packer = Packer {
+        seven_zip: "7z",
+        links: links.path(),
+        options: &options,
+        cancel: &bench.cancel,
+    };
+    let filters = Filters::default();
+    for expected in [1, 0] {
+        let progress = Progress::default();
+        let mut sync = bench.sync(&filters, &progress);
+        sync.destination = bench.origin.path();
+        sync.mirror = false;
+        sync.pack = Some(&packer);
+        assert_eq!(sync.run_parts(true, None).await, Ok(()));
+        assert_eq!(copied(&progress), expected);
+    }
+    let sub = bench.origin.path().join("sub");
+    assert!(sub.join("a.txt").is_file());
+    assert!(sub.join("a.txt.7z").is_file());
+    assert!(!sub.join("a.txt.7z.7z").exists());
+}
+
+#[tokio::test]
+async fn renames_the_dated_photos_in_place_and_counts_the_others() {
+    let bench = Bench::new().await;
+    fs::write(
+        bench.origin.path().join("a.jpg"),
+        crate::files::exif::tests::photo(),
+    )
+    .expect("photo");
+    bench.origin.write("b.jpg", "no dates");
+    let rename = BatchRenameConfiguration {
+        filename: "x".to_owned(),
+        separator: "_".to_owned(),
+        prefix: "{date}".to_owned(),
+        position: "prefix".to_owned(),
+    };
+    let filters = Filters::default();
+    for expected in [1, 0] {
+        let progress = Progress::default();
+        let mut sync = bench.sync(&filters, &progress);
+        sync.destination = bench.origin.path();
+        sync.rename = Some(&rename);
+        assert_eq!(sync.run_parts(true, None).await, Ok(()));
+        assert_eq!(copied(&progress), expected);
+        assert_eq!(progress.undated_count(), 1);
+    }
+    assert!(bench.origin.path().join("2025-12-27_a.jpg").is_file());
+    assert!(bench.origin.path().join("b.jpg").is_file());
 }

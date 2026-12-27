@@ -9,6 +9,7 @@ import EncryptModal from '@/components/rules/steps/modals/EncryptModal.vue';
 import type { FileOperation, FileOperationConfigurations } from '@/types/backup';
 
 import archiveIcon from '@/assets/icons/archive.svg?url';
+import convertIcon from '@/assets/icons/convert.svg?url';
 import lockIcon from '@/assets/icons/lock.svg?url';
 import renameIcon from '@/assets/icons/rename.svg?url';
 
@@ -128,6 +129,15 @@ function saveOperation<K extends FileOperation>(
           <span class="operation_copy">
             <span class="operation_name">{{ operation.label }}</span>
             <span class="operation_description">{{ operation.description }}</span>
+          </span>
+        </button>
+      </li>
+      <li class="operation_item">
+        <button type="button" class="operation_card" disabled data-testid="operation_convert">
+          <img class="operation_icon" :src="convertIcon" alt="" aria-hidden="true" />
+          <span class="operation_copy">
+            <span class="operation_name">{{ t.fileOperations.convert }}</span>
+            <span class="operation_description">{{ t.fileOperations.convertUnavailable }}</span>
           </span>
         </button>
       </li>

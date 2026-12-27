@@ -66,7 +66,7 @@ it('renders the backup sections with an empty list', async () => {
   ]);
   expect(wrapper.get('h1').text()).toBe(messages.en.sections.scheduled);
   expect(wrapper.find('.empty_state h2').text()).toBe(messages.en.emptySections.scheduled);
-  expect(wrapper.find('.empty_state p').text()).toBe(messages.en.emptyDescription);
+  expect(wrapper.find('.empty_state p').exists()).toBe(false);
   expect(wrapper.findAll('th')).toHaveLength(0);
   expect(wrapper.find('dialog').exists()).toBe(false);
 });
@@ -248,7 +248,12 @@ function listed(changes: Partial<ListedRule> = {}): ListedRule {
     operationConfigurations: { batchRename: null, archive: null, encrypt: null },
     duplicateResolution: 'overwrite',
     verifyArchivedFiles: false,
-    lastRun: { at: Date.UTC(2026, 9, 10, 16, 30), status: 'failed', message: 'disk full' },
+    lastRun: {
+      at: Date.UTC(2026, 9, 10, 16, 30),
+      status: 'failed',
+      message: 'disk full',
+      undated: 0,
+    },
     nextRunAt: Date.UTC(2026, 9, 11, 0, 0),
     running: false,
     ...changes,

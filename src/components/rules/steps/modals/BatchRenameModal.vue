@@ -1,8 +1,9 @@
 <script setup lang="ts">
 
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, useTemplateRef } from 'vue';
 import { useI18n } from '@/i18n';
 import OperationModal from '@/components/rules/steps/modals/OperationModal.vue';
+import { photoDates, renamedExample, usesPhotoDates } from '@/services/batchRename';
 import type { BatchRenameConfiguration } from '@/types/backup';
 
 const props = defineProps<{ initialValue?: BatchRenameConfiguration | null }>();
@@ -20,21 +21,28 @@ const position = ref<BatchRenameConfiguration['position']>(
   props.initialValue?.position ?? 'prefix',
 );
 
-const exampleName = computed(() => {
-  const base = filename.value.trim() || t.value.operationModals.exampleFileName;
-  const addition = prefix.value.trim();
-  if (!addition) {
-    return base;
-  }
-  if (position.value === 'prefix') {
-    return `${addition}${separator.value}${base}`;
-  }
-  const dot = base.lastIndexOf('.');
-  return dot > 0
-    ? `${base.slice(0, dot)}${separator.value}${addition}${base.slice(dot)}`
-    : `${base}${separator.value}${addition}`;
-});
+const exampleName = computed(() =>
+  renamedExample({
+    filename: filename.value.trim() || t.value.operationModals.exampleFileName,
+    separator: separator.value,
+    prefix: prefix.value,
+    position: position.value,
+  }),
+);
 const canSave = computed(() => filename.value.trim().length > 0 && prefix.value.trim().length > 0);
+
+const textField = useTemplateRef('text');
+
+/** Writes a date where the cursor is, and leaves the cursor after it. */
+async function insert(placeholder: string) {
+  const field = textField.value;
+  const start = field?.selectionStart ?? prefix.value.length;
+  const end = field?.selectionEnd ?? start;
+  prefix.value = prefix.value.slice(0, start) + placeholder + prefix.value.slice(end);
+  await nextTick();
+  field?.focus();
+  field?.setSelectionRange(start + placeholder.length, start + placeholder.length);
+}
 
 function save() {
   emit('save', {
@@ -59,10 +67,25 @@ function save() {
       <input id="rename-filename" v-model="filename" type="text" required />
     </label>
 
-    <label class="dialog_field" for="rename-prefix">
-      {{ t.operationModals.renameText }}
-      <input id="rename-prefix" v-model="prefix" type="text" required />
-    </label>
+    <div class="dialog_field">
+      <label for="rename-prefix">{{ t.operationModals.renameText }}</label>
+      <input id="rename-prefix" ref="text" v-model="prefix" type="text" required />
+      <div class="photo_dates" role="group" :aria-label="t.operationModals.photoDates">
+        <button
+          v-for="item in photoDates"
+          :key="item.id"
+          type="button"
+          class="app_button app_button--small"
+          :data-testid="`rename_${item.id}`"
+          @click="insert(item.placeholder)"
+        >
+          {{ t.operationModals[item.id] }}
+        </button>
+      </div>
+      <small v-if="usesPhotoDates(prefix)" class="photo_hint">
+        {{ t.operationModals.photoDatesHint }}
+      </small>
+    </div>
 
     <label class="dialog_field" for="rename-separator">
       {{ t.operationModals.separator }}
@@ -91,6 +114,21 @@ function save() {
 
 .dialog_field {
   @extend %dialog_field;
+}
+
+.photo_dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  .app_button {
+    font-weight: 400;
+  }
+}
+
+.photo_hint {
+  color: var(--nas-muted);
+  font-weight: 400;
 }
 
 .rename_preview {

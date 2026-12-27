@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     rules::{
-        tests::scheduled_rule, ArchiveConfiguration, BackupRule, BatchRenameConfiguration,
-        CryptConfiguration, FileOperationConfigurations,
+        tests::scheduled_rule, ArchiveConfiguration, ArchiveScope, BackupRule,
+        BatchRenameConfiguration, CryptConfiguration, FileOperationConfigurations,
     },
     test_support::{fake_engine, state_with, Engine, Scratch},
     AppState,
@@ -108,6 +108,8 @@ async fn archives_through_its_run_and_remembers_the_archive() {
                     password: "pw".to_owned(),
                     encrypt_file_info: false,
                     verify_archive: false,
+                    scope: ArchiveScope::Folder,
+                    max_part_mb: None,
                 }),
                 ..FileOperationConfigurations::default()
             },
@@ -128,6 +130,168 @@ async fn archives_through_its_run_and_remembers_the_archive() {
         !disks.path().join(".work/links/archived").exists(),
         "links cleaned up"
     );
+}
+
+#[tokio::test]
+async fn archives_each_file_on_its_own_and_follows_the_origin() {
+    let has_seven_zip = std::process::Command::new("7z")
+        .arg("i")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !has_seven_zip {
+        return;
+    }
+    let disks = Scratch::new("runner-packed");
+    disks.write("Photos/a.jpg", "a");
+    disks.write("Photos/sub/b.jpg", "b");
+    let state = state_with(disks.path(), None).await;
+    create(
+        &state,
+        BackupRule {
+            operations: vec![FileOperation::Archive],
+            operation_configurations: FileOperationConfigurations {
+                archive: Some(ArchiveConfiguration {
+                    archive_name: String::new(),
+                    password: "pw".to_owned(),
+                    encrypt_file_info: false,
+                    verify_archive: true,
+                    scope: ArchiveScope::Files,
+                    max_part_mb: None,
+                }),
+                ..FileOperationConfigurations::default()
+            },
+            ..scheduled_rule("packed")
+        },
+    )
+    .await;
+    run(&state, "packed").await;
+    assert_eq!(last(&state, "packed").await.status, "ok");
+    let copy = |name: &str| disks.path().join("Backup/photos").join(name);
+    assert!(copy("a.jpg.7z").is_file());
+    assert!(copy("sub/b.jpg.7z").is_file());
+    assert!(!copy("a.jpg").exists());
+    assert!(!disks.path().join(".work/links/packed").exists());
+
+    std::fs::remove_file(disks.path().join("Photos/sub/b.jpg")).expect("removed");
+    run(&state, "packed").await;
+    assert_eq!(last(&state, "packed").await.status, "ok");
+    assert!(copy("a.jpg.7z").is_file());
+    assert!(!copy("sub/b.jpg.7z").exists());
+}
+
+/// Edits the archive of a rule, runs it and returns the names left in the destination.
+async fn rewritten(
+    state: &AppState,
+    disks: &Scratch,
+    archive: ArchiveConfiguration,
+) -> Vec<String> {
+    let rule = BackupRule {
+        operations: vec![FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(archive),
+            ..FileOperationConfigurations::default()
+        },
+        ..scheduled_rule("form")
+    };
+    let _ = rules::update_rule(
+        State(state.clone()),
+        axum::extract::Path("form".to_owned()),
+        Json(rule),
+    )
+    .await
+    .expect("edited");
+    run(state, "form").await;
+    let outcome = last(state, "form").await;
+    assert_eq!((outcome.status.as_str(), outcome.message), ("ok", None));
+    crate::files::walk::list(&disks.path().join("Backup/photos"))
+        .expect("destination")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_mirror_drops_its_previous_archives_once_the_new_ones_are_there() {
+    let has_seven_zip = std::process::Command::new("7z")
+        .arg("i")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !has_seven_zip {
+        return;
+    }
+    let disks = Scratch::new("runner-form");
+    disks.write("Photos/a.jpg", "a");
+    disks.write("Photos/photos", "named as the archive");
+    disks.write("Backup/photos/mine.7z", "not of the rule");
+    let state = state_with(disks.path(), None).await;
+    create(&state, scheduled_rule("form")).await;
+    let whole = ArchiveConfiguration {
+        archive_name: "photos".to_owned(),
+        password: "pw".to_owned(),
+        encrypt_file_info: true,
+        verify_archive: false,
+        scope: ArchiveScope::Folder,
+        max_part_mb: None,
+    };
+    let parts = ArchiveConfiguration {
+        max_part_mb: Some(10),
+        ..whole.clone()
+    };
+    let files = ArchiveConfiguration {
+        archive_name: String::new(),
+        scope: ArchiveScope::Files,
+        ..whole.clone()
+    };
+    for (archive, expected) in [
+        (&whole, &["mine.7z", "photos.7z"][..]),
+        (&files, &["a.jpg.7z", "mine.7z", "photos.7z"]),
+        (&parts, &["mine.7z", "photos-001.7z"]),
+        (&whole, &["mine.7z", "photos.7z"]),
+        (&files, &["a.jpg.7z", "mine.7z", "photos.7z"]),
+        (&whole, &["mine.7z", "photos.7z"]),
+        (&parts, &["mine.7z", "photos-001.7z"]),
+        (&files, &["a.jpg.7z", "mine.7z", "photos.7z"]),
+    ] {
+        let left = rewritten(&state, &disks, archive.clone()).await;
+        assert_eq!(left, expected);
+    }
+}
+
+#[tokio::test]
+async fn tells_how_many_photos_have_no_dates() {
+    let disks = Scratch::new("runner-undated");
+    std::fs::create_dir_all(disks.path().join("Photos")).expect("folder");
+    std::fs::write(
+        disks.path().join("Photos/a.jpg"),
+        crate::files::exif::tests::photo(),
+    )
+    .expect("photo");
+    disks.write("Photos/b.jpg", "no dates");
+    disks.write("Photos/c.jpg", "no dates");
+    let state = state_with(disks.path(), None).await;
+    create(
+        &state,
+        BackupRule {
+            operations: vec![FileOperation::BatchRename],
+            operation_configurations: FileOperationConfigurations {
+                batch_rename: Some(BatchRenameConfiguration {
+                    filename: "x.jpg".to_owned(),
+                    separator: "_".to_owned(),
+                    prefix: "{date}".to_owned(),
+                    position: "prefix".to_owned(),
+                }),
+                ..FileOperationConfigurations::default()
+            },
+            ..scheduled_rule("dated")
+        },
+    )
+    .await;
+    run(&state, "dated").await;
+    let outcome = last(&state, "dated").await;
+    assert_eq!((outcome.status.as_str(), outcome.undated), ("ok", 2));
+    let copy = |name: &str| disks.path().join("Backup/photos").join(name);
+    assert!(copy("2025-12-27_a.jpg").is_file());
+    assert!(copy("b.jpg").is_file());
 }
 
 fn fake_launcher(socket: &std::path::Path, task_state: &'static str) -> Arc<StdMutex<Vec<String>>> {
@@ -235,6 +399,8 @@ async fn a_run_stopped_from_the_launcher_is_interrupted() {
                     password: "pw".to_owned(),
                     encrypt_file_info: false,
                     verify_archive: false,
+                    scope: ArchiveScope::Folder,
+                    max_part_mb: None,
                 }),
                 ..FileOperationConfigurations::default()
             },
@@ -272,6 +438,8 @@ async fn stops_every_run_when_the_application_stops() {
                     password: "pw".to_owned(),
                     encrypt_file_info: false,
                     verify_archive: false,
+                    scope: ArchiveScope::Folder,
+                    max_part_mb: None,
                 }),
                 ..FileOperationConfigurations::default()
             },

@@ -2,7 +2,7 @@
 
 import { computed } from 'vue';
 import { useI18n } from '@/i18n';
-import { extensionsValid } from '@/services/backupRules';
+import { everyFile, extensionsValid, takesEveryFile } from '@/services/backupRules';
 import type {
   OriginFilterAction,
   OriginFilterOperator,
@@ -72,6 +72,8 @@ function eventValue(event: Event): string {
   return (event.target as HTMLInputElement | HTMLSelectElement).value;
 }
 
+const onlyDefault = computed(() => rules.value.length === 1 && takesEveryFile(rules.value[0]!));
+
 function updateRule(id: number, changes: Partial<Omit<OriginFilterRule, 'id'>>) {
   rules.value = rules.value.map((rule) => (rule.id === id ? { ...rule, ...changes } : rule));
 }
@@ -86,7 +88,8 @@ function addRule() {
 }
 
 function removeRule(id: number) {
-  rules.value = rules.value.filter((rule) => rule.id !== id);
+  const left = rules.value.filter((rule) => rule.id !== id);
+  rules.value = left.length > 0 ? left : [everyFile()];
 }
 
 function setAction(id: number, value: string) {
@@ -222,7 +225,8 @@ function setOperator(id: number, status: OriginFilterStatus, value: string) {
                 type="button"
                 class="app_button app_button--icon filter_remove"
                 :aria-label="t.filter.removeFilter.replace('{id}', String(rule.id))"
-                :title="t.filter.remove"
+                :title="onlyDefault ? t.filter.defaultFilter : t.filter.remove"
+                :disabled="onlyDefault"
                 @click="removeRule(rule.id)"
               >
                 <img class="app_icon" :src="trashIcon" alt="" aria-hidden="true" />

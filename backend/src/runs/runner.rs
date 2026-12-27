@@ -2,8 +2,9 @@
 
 use crate::{
     files::{
-        archive::{self, Archive},
+        archive::{self, Archive, Form},
         cloud::{self, CloudCopy, Places, Sealing},
+        packer::Packer,
         storage::{self, Storage},
         sync::{Sealer, Sync},
         trash::Trash,
@@ -13,7 +14,7 @@ use crate::{
     rules::{
         self,
         filters::{self, Clock},
-        DuplicateResolution, FileOperation, StoredRule, SyncMode,
+        ArchiveScope, DuplicateResolution, FileOperation, StoredRule, SyncMode,
     },
     runs::scheduler,
     ApiError,
@@ -290,7 +291,7 @@ impl Runner {
         if let Some((disk, _)) = cloud.and_then(rules::cloud_target).filter(|_| !by_hand) {
             if let Err(refusal) = self.launcher.cloud_room(disk).await {
                 if refusal.passes() {
-                    self.close(rule, "failed", Some(&refusal.reason())).await;
+                    self.close(rule, "failed", Some(&refusal.reason()), 0).await;
                     return true;
                 }
             }
@@ -366,18 +367,27 @@ impl Runner {
                 )
                 .await;
         }
-        self.close(rule, status, message.as_deref()).await;
+        self.close(rule, status, message.as_deref(), progress.undated_count())
+            .await;
         progress.again.load(Ordering::Relaxed)
     }
 
-    async fn close(&self, rule: &rules::BackupRule, status: &str, message: Option<&str>) {
+    async fn close(
+        &self,
+        rule: &rules::BackupRule,
+        status: &str,
+        message: Option<&str>,
+        undated: usize,
+    ) {
         let saved = sqlx::query(
-            "UPDATE backup_rules SET last_run_at = ?, last_run_status = ?, last_run_message = ?
+            "UPDATE backup_rules SET last_run_at = ?, last_run_status = ?, last_run_message = ?,
+                last_run_undated = ?
              WHERE id = ?",
         )
         .bind(now_ms())
         .bind(status)
         .bind(message)
+        .bind(undated as i64)
         .bind(&rule.id)
         .execute(&self.database)
         .await;
@@ -428,10 +438,13 @@ impl Runner {
         self.network_ready(&rule.id, &origin, &destination, mirror)
             .await?;
 
-        if let Some(options) = &configurations.archive {
+        // Network disks have no NAS trash, so removed copies are deleted.
+        let trash = (!destination.network).then(|| Trash::new(destination.volume.clone()));
+        let links = archive::links_of(&self.work, &rule.id);
+        let archive = configurations.archive.as_ref();
+        if let Some(options) = archive.filter(|archive| archive.scope == ArchiveScope::Folder) {
             let stamp = stamp().await;
-            let links = archive::links_of(&self.work, &rule.id);
-            let made = Archive {
+            let archive = Archive {
                 seven_zip: &self.seven_zip,
                 origin: &origin.path,
                 destination: &destination.path,
@@ -446,29 +459,28 @@ impl Runner {
                 fingerprint: stored.archive_fingerprint.as_deref(),
                 stamp: &stamp,
                 cancel,
-                copied: &progress.copied,
-            }
-            .run(rule.same_destination)
-            .await;
-            let _ = std::fs::remove_dir_all(&links);
-            let made = made?;
-            if !made.unchanged {
-                sqlx::query(
-                    "UPDATE backup_rules SET archive_path = ?, archive_fingerprint = ? WHERE id = ?",
+                progress,
+            };
+            let outcome = self
+                .archive_folder(
+                    rule,
+                    &archive,
+                    options.part_bytes().filter(|_| mirror),
+                    &trash,
                 )
-                .bind(&made.path)
-                .bind(&made.fingerprint)
-                .bind(&rule.id)
-                .execute(&self.database)
-                .await?;
-            }
-            return Ok(());
+                .await;
+            let _ = std::fs::remove_dir_all(&links);
+            return outcome;
         }
 
-        // Network disks have no NAS trash, so removed copies are deleted.
-        let trash = (!destination.network).then(|| Trash::new(destination.volume.clone()));
         let removable = self.removable(&rule.id, by_hand).await?;
         let sealer = lock.map(|lock| Sealer::new(&self.launcher, lock));
+        let packer = archive.map(|options| Packer {
+            seven_zip: &self.seven_zip,
+            links: &links,
+            options,
+            cancel,
+        });
         let sync = Sync {
             db: &self.database,
             rule_id: &rule.id,
@@ -484,8 +496,18 @@ impl Runner {
             trash: trash.as_ref(),
             removable,
             seal: sealer.as_ref(),
+            pack: packer.as_ref(),
         };
+        let whole = changed.is_none();
         let outcome = sync.run_parts(rule.same_destination, changed).await;
+        if packer.is_some() {
+            let _ = std::fs::remove_dir_all(&links);
+            if outcome.is_ok() && mirror && whole && progress.errors().is_empty() {
+                let form = Form::Files;
+                self.retire_others(rule, &destination.path, trash.as_ref(), form, progress)
+                    .await?;
+            }
+        }
         if let (Ok(()), Some(sealer)) = (&outcome, &sealer) {
             if let Err(reason) = self.keep_key_file(sealer.lock(), &destination.path).await {
                 progress.fail(format!(
@@ -494,6 +516,53 @@ impl Runner {
             }
         }
         outcome
+    }
+
+    /// Writes the archive of the whole folder, in independent parts of `limit` bytes for a mirror
+    /// with a size.
+    async fn archive_folder(
+        &self,
+        rule: &rules::BackupRule,
+        archive: &Archive<'_>,
+        limit: Option<u64>,
+        trash: &Option<Trash>,
+    ) -> Result<(), Stop> {
+        let form = if let Some(limit) = limit {
+            archive
+                .run_in_parts(&self.database, &rule.id, limit, trash.as_ref())
+                .await?;
+            Form::Parts
+        } else {
+            let made = archive.run(rule.same_destination).await?;
+            if !made.unchanged {
+                sqlx::query(
+                    "UPDATE backup_rules SET archive_path = ?, archive_fingerprint = ? WHERE id = ?",
+                )
+                .bind(&made.path)
+                .bind(&made.fingerprint)
+                .bind(&rule.id)
+                .execute(&self.database)
+                .await?;
+            }
+            Form::Whole
+        };
+        if !archive.mirror {
+            return Ok(());
+        }
+        let (folder, progress) = (archive.destination, archive.progress);
+        self.retire_others(rule, folder, trash.as_ref(), form, progress)
+            .await
+    }
+
+    async fn retire_others(
+        &self,
+        rule: &rules::BackupRule,
+        destination: &std::path::Path,
+        trash: Option<&Trash>,
+        form: Form,
+        progress: &Progress,
+    ) -> Result<(), Stop> {
+        archive::retire_others(&self.database, &rule.id, destination, trash, form, progress).await
     }
 
     async fn upload(
@@ -738,11 +807,16 @@ pub fn removable(copies: i64) -> u64 {
 fn detail(progress: &Progress) -> String {
     let copied = progress.copied.load(Ordering::Relaxed);
     let removed = progress.removed.load(Ordering::Relaxed);
-    if removed == 0 {
-        format!("{copied} file")
-    } else {
-        format!("{copied} file, {removed} rimossi")
+    let mut detail = format!("{copied} file");
+    if removed > 0 {
+        detail.push_str(&format!(", {removed} rimossi"));
     }
+    match progress.undated_count() {
+        0 => {}
+        1 => detail.push_str(", 1 foto senza data non rinominata"),
+        undated => detail.push_str(&format!(", {undated} foto senza data non rinominate")),
+    }
+    detail
 }
 
 /// `YYYYMMDD-HHMM` in the NAS local time, for archive names.

@@ -34,8 +34,11 @@ it('selects an operation only after its required settings are saved', async () =
   });
   const cards = wrapper.findAll('.operation_card');
 
-  expect(cards).toHaveLength(3);
-  expect(cards.every((card) => card.attributes('aria-pressed') === 'false')).toBe(true);
+  expect(cards).toHaveLength(4);
+  expect(cards.some((card) => card.attributes('aria-pressed') === 'true')).toBe(false);
+  const convert = wrapper.get('[data-testid="operation_convert"]');
+  expect(convert.attributes('disabled')).toBeDefined();
+  expect(convert.text()).toBe('ConvertiNon disponibile');
   expect(wrapper.find('.operation_note').exists()).toBe(true);
 
   await cards[1].trigger('click');
@@ -46,7 +49,7 @@ it('selects an operation only after its required settings are saved', async () =
   await wrapper.get('#archive-name').setValue('daily');
   await wrapper.get('#operation-password').setValue('secret');
   await wrapper.get('#operation-password-confirmation').setValue('secret');
-  await wrapper.findAll('input[type="checkbox"]').at(1)!.setValue(true);
+  await wrapper.get('[data-testid="verify_archive"]').setValue(true);
   await wrapper.get('form').trigger('submit');
 
   expect(wrapper.emitted('update:operations')?.at(-1)).toEqual([['archive']]);
@@ -87,6 +90,8 @@ it('deselects an existing operation when its reconfiguration is cancelled', asyn
           password: 'secret',
           encryptFileInfo: false,
           verifyArchive: false,
+          scope: 'folder',
+          maxPartMb: null,
         },
         encrypt: null,
       },
@@ -115,6 +120,8 @@ it('asks for an operation when the rule works in its origin, and keeps a saved p
           password: '',
           encryptFileInfo: false,
           verifyArchive: false,
+          scope: 'folder',
+          maxPartMb: null,
         },
         encrypt: null,
       },
@@ -162,7 +169,14 @@ it('keeps encryption and an archive apart', async () => {
 
   const archiving = await mountStep(['archive'], {
     ...empty,
-    archive: { archiveName: 'daily', password: 'x', encryptFileInfo: false, verifyArchive: false },
+    archive: {
+      archiveName: 'daily',
+      password: 'x',
+      encryptFileInfo: false,
+      verifyArchive: false,
+      scope: 'folder',
+      maxPartMb: null,
+    },
   });
   const encrypt = archiving.get('[data-testid="operation_encrypt"]');
   expect(encrypt.attributes('disabled')).toBeDefined();

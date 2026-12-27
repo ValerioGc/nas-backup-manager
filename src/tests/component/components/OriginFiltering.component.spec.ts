@@ -4,6 +4,7 @@ import { nextTick } from 'vue';
 import OriginFiltering from '@/components/rules/steps/OriginFilteringStep.vue';
 import trashIcon from '@/assets/icons/trash.svg?url';
 import { setLocale } from '@/i18n';
+import { everyFile } from '@/services/backupRules';
 import type { OriginFilterRule } from '@/types/backup';
 
 afterEach(() => setLocale('it'));
@@ -157,4 +158,22 @@ it('resets operator and value when the status changes', async () => {
     value: 'today',
   });
   expect(wrapper.get('[aria-label="Filter, filter 1"]').findAll('option')).toHaveLength(4);
+});
+
+it('keeps the filter that takes every file until there is another one', async () => {
+  setLocale('en');
+  const wrapper = mountFilters([everyFile()]);
+  const remove = (id: number) => wrapper.get(`[aria-label="Remove filter ${id}"]`);
+
+  expect(remove(1).attributes('disabled')).toBeDefined();
+  expect(remove(1).attributes('title')).toBe('Default filter, it includes every file');
+  await wrapper.get('.filter_add').trigger('click');
+  expect(remove(1).attributes('disabled')).toBeUndefined();
+  await remove(1).trigger('click');
+  expect(lastRules(wrapper)?.map((rule) => rule.id)).toEqual([2]);
+
+  // Without any other filter the default one comes back.
+  await remove(2).trigger('click');
+  expect(lastRules(wrapper)).toEqual([everyFile()]);
+  expect(remove(1).attributes('disabled')).toBeDefined();
 });

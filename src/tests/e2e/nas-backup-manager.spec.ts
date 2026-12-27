@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { storage } from '../../../playwright.config';
@@ -101,6 +101,124 @@ test('adds a cloud rule that follows the changes', async ({ page }) => {
   });
 });
 
+test('divides the archive of a rule or archives each file', async ({ page }) => {
+  const archived = {
+    ...rule('archived', 'Archived photos'),
+    enabled: false,
+    filters: [],
+    operations: ['archive'],
+    operationConfigurations: {
+      batchRename: null,
+      archive: {
+        archiveName: 'photos',
+        password: 'a test password',
+        encryptFileInfo: true,
+        verifyArchive: false,
+        scope: 'folder',
+        maxPartMb: null,
+      },
+      encrypt: null,
+    },
+  };
+  const created = await page.request.post('/api/rules', { data: archived });
+  expect(created.status(), await created.text()).toBe(201);
+  const next = page.getByRole('button', { name: 'Avanti' });
+  const edit = async (change: () => Promise<void>) => {
+    await page.goto('/');
+    await page.getByTestId('rule_edit_archived').click();
+    await next.click();
+    await next.click();
+    await expect(page.getByRole('button', { name: 'Rimuovi filtro 1' })).toBeDisabled();
+    await next.click();
+    await page.getByTestId('operation_archive').click();
+    await change();
+    const dialog = page.getByRole('dialog', { name: 'Crea archivio' });
+    await dialog.getByRole('button', { name: 'Salva' }).click();
+    await expect(dialog).toHaveCount(0);
+    await next.click();
+    await page.getByRole('button', { name: 'Salva' }).click();
+    await expect(page.getByRole('row', { name: /Archived photos/ })).toBeVisible();
+    const rules = (await (await page.request.get('/api/rules')).json()) as BackupRule[];
+    return rules.find((item) => item.id === 'archived')?.operationConfigurations.archive;
+  };
+
+  const divided = await edit(async () => {
+    await page.getByTestId('split_archive').check({ force: true });
+    await page.getByTestId('archive_part_unit').selectOption('MB');
+    await page.getByLabel('Dimensione massima', { exact: true }).fill('700');
+    await page.getByLabel('Password', { exact: true }).fill('another');
+    await page.getByLabel('Conferma password').fill('another');
+    await page.getByRole('button', { name: 'Mostra password' }).first().click();
+    await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'text');
+  });
+  expect(divided).toMatchObject({ scope: 'folder', maxPartMb: 700, password: '' });
+
+  const each = await edit(async () => {
+    await page.getByLabel('Cifratura').selectOption('files');
+  });
+  expect(each).toMatchObject({ scope: 'files', maxPartMb: 700 });
+});
+
+/** Opens the application in a page that answers its folder picker as the launcher does. */
+async function openInShell(page: Page, folders: string[]) {
+  await page.route('**/backup-shell', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<iframe src="/?lang=it" style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe>
+        <script>
+          const folders = ${JSON.stringify(folders)};
+          addEventListener('message', ({ data, source }) => {
+            const answer = (content) =>
+              source.postMessage({ nas: 1, requestId: data.requestId, type: data.type + '-result', ...content }, '*');
+            if (data?.type === 'pick-files') {
+              const path = folders.shift();
+              answer({ success: true, cancelled: false, files: [{ name: path.split('/').at(-1), path }] });
+            } else if (data?.type === 'power-schedule') {
+              answer({ success: true, schedule: { enabled: false, rules: [] } });
+            }
+          });
+        </script>`,
+    }),
+  );
+  await page.goto('/backup-shell');
+  return page.frameLocator('iframe');
+}
+
+test('sums up a new rule before saving it', async ({ page }) => {
+  const app = await openInShell(page, ['/fresh/origin', '/fresh/backup/copy']);
+  const next = app.getByRole('button', { name: 'Avanti' });
+  await app.getByTestId('rule_add').click();
+  await app.getByTestId('rule_name').fill('Fresh photos');
+  await app.getByRole('button', { name: 'Seleziona: Cartella origine' }).click();
+  await app.getByRole('button', { name: 'Seleziona: Cartella destinazione' }).click();
+  await next.click();
+  await app.getByTestId('schedule_time').fill('03:00');
+  await next.click();
+  await next.click();
+  await app.getByTestId('operation_batchRename').click();
+  await app.getByLabel('Nome di esempio').fill('IMG_1.jpg');
+  await app.getByTestId('rename_takenDate').click();
+  await expect(app.locator('.rename_preview code')).toHaveText('2026-03-15-IMG_1.jpg');
+  await app.getByRole('dialog').getByRole('button', { name: 'Salva' }).click();
+  await app.getByTestId('operation_archive').click();
+  await app.getByLabel('Nome archivio').fill('photos');
+  await app.getByLabel('Password', { exact: true }).fill('a test password');
+  await app.getByLabel('Conferma password').fill('a test password');
+  await app.getByTestId('split_archive').check({ force: true });
+  await app.getByRole('dialog').getByRole('button', { name: 'Salva' }).click();
+  await next.click();
+  await expect(app.getByRole('button', { name: 'Salva' })).toHaveCount(0);
+  await next.click();
+
+  await expect(app.getByRole('heading', { name: 'Riepilogo' })).toBeVisible();
+  await expect(app.getByTestId('summary_origin')).toContainText('/fresh/origin');
+  await expect(app.getByTestId('summary_batchRename')).toContainText('2026-03-15-IMG_1.jpg');
+  await expect(app.getByTestId('summary_archive')).toContainText('Dimensione massima · 4 GB');
+  await expect(app.locator('body')).not.toContainText('a test password');
+  await app.getByRole('button', { name: 'Salva' }).click();
+  await expect(app.getByRole('row', { name: /Fresh photos/ })).toBeVisible();
+});
+
 test('runs a rule from its row and shows how it went', async ({ page }) => {
   seed('run', { 'report.pdf': 'report', 'sub/photo.jpg': 'photo', 'draft.tmp': 'draft' });
   const created = await page.request.post('/api/rules', { data: rule('run', 'Documents') });
@@ -125,6 +243,28 @@ test('runs a rule from its row and shows how it went', async ({ page }) => {
   await expect(row.getByTitle('Ogni giorno alle 03:00')).toBeVisible();
   await expect(row.getByRole('cell').nth(4)).toContainText('/');
   await page.screenshot({ path: '/tmp/nas-backup-rules.png' });
+});
+
+test('warns about the photos without a date and leaves their names', async ({ page }) => {
+  seed('undated', { 'a.jpg': 'no dates', 'b.jpg': 'no dates', 'notes.txt': 'text' });
+  const dated = {
+    ...rule('undated', 'Dated photos'),
+    operationConfigurations: {
+      batchRename: { filename: 'x.jpg', separator: '_', prefix: '{date}', position: 'prefix' },
+      archive: null,
+      encrypt: null,
+    },
+  };
+  const created = await page.request.post('/api/rules', { data: dated });
+  expect(created.status(), await created.text()).toBe(201);
+
+  await page.goto('/');
+  await page.getByTestId('rule_run_undated').click();
+  const status = page.getByTestId('run_status_warning');
+  await expect(status).toBeVisible({ timeout: 15_000 });
+  await status.hover();
+  await expect(page.getByRole('tooltip')).toContainText('2 foto senza data, nomi non modificati');
+  expect(existsSync(join(storage, 'undated', 'backup', 'copy', 'a.jpg'))).toBe(true);
 });
 
 test('turns a rule off, edits its name and removes it', async ({ page }) => {

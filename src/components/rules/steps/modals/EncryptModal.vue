@@ -3,6 +3,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from '@/i18n';
 import { NasSwitch } from '@valeriogc/nas-base-app';
+import PasswordInput from '@/components/rules/steps/modals/PasswordInput.vue';
 import OperationModal from '@/components/rules/steps/modals/OperationModal.vue';
 import { changeRulePassword } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
@@ -26,7 +27,6 @@ const savedKey = props.initialValue?.key ?? null;
 const useDefault = ref(props.initialValue?.lock !== 'rule');
 const password = ref('');
 const confirmPassword = ref('');
-const showPassword = ref(false);
 const forgetKey = ref(Boolean(props.initialValue?.forget));
 const forgetPassword = ref(props.initialValue?.forget ?? '');
 
@@ -124,16 +124,15 @@ function save() {
         :label="t.operationModals.removeRuleKey"
         testid="encrypt_forget_key"
       />
-      <label v-if="forgetKey" class="dialog_field" for="encrypt-forget-password">
-        {{ t.operationModals.rulePassword }}
-        <input
+      <div v-if="forgetKey" class="dialog_field">
+        <label for="encrypt-forget-password">{{ t.operationModals.rulePassword }}</label>
+        <PasswordInput
           id="encrypt-forget-password"
           v-model="forgetPassword"
-          type="password"
-          autocomplete="current-password"
+          kind="current"
           required
         />
-      </label>
+      </div>
       <p class="encrypt_note" role="note">{{ t.operationModals.removeRuleKeyNote }}</p>
     </template>
 
@@ -143,43 +142,38 @@ function save() {
       <fieldset v-if="changing" class="password_change">
         <legend>{{ t.operationModals.changePassword }}</legend>
 
-        <label class="dialog_field" for="encrypt-current-password">
-          {{ t.operationModals.currentPassword }}
-          <input
-            id="encrypt-current-password"
-            v-model="currentPassword"
-            type="password"
-            autocomplete="current-password"
-          />
-        </label>
+        <div class="dialog_field">
+          <label for="encrypt-current-password">{{ t.operationModals.currentPassword }}</label>
+          <PasswordInput id="encrypt-current-password" v-model="currentPassword" kind="current" />
+        </div>
 
-        <label class="dialog_field" for="encrypt-new-password">
-          {{ t.operationModals.newPassword }}
-          <input
+        <div class="dialog_field">
+          <label for="encrypt-new-password">{{ t.operationModals.newPassword }}</label>
+          <PasswordInput
             id="encrypt-new-password"
             v-model="newPassword"
-            type="password"
-            autocomplete="new-password"
+            kind="new"
             :aria-invalid="newTooShort"
           />
           <span v-if="newTooShort" class="app_error alert_error" role="alert">
             {{ t.operationModals.encryptMinimum }}
           </span>
-        </label>
+        </div>
 
-        <label class="dialog_field" for="encrypt-new-password-confirmation">
-          {{ t.operationModals.confirmNewPassword }}
-          <input
+        <div class="dialog_field">
+          <label for="encrypt-new-password-confirmation">{{
+            t.operationModals.confirmNewPassword
+          }}</label>
+          <PasswordInput
             id="encrypt-new-password-confirmation"
             v-model="confirmNewPassword"
-            type="password"
-            autocomplete="new-password"
+            kind="new"
             :aria-invalid="newMismatch"
           />
           <span v-if="newMismatch" class="app_error alert_error" role="alert">
             {{ t.operationModals.passwordMismatch }}
           </span>
-        </label>
+        </div>
 
         <span v-if="changeError" class="app_error alert_error" role="alert">
           {{ changeError }}
@@ -212,46 +206,35 @@ function save() {
     </template>
 
     <template v-else-if="!useDefault">
-      <label class="dialog_field" for="encrypt-password">
-        {{ t.operationModals.password }}
-        <input
+      <div class="dialog_field">
+        <label for="encrypt-password">{{ t.operationModals.password }}</label>
+        <PasswordInput
           id="encrypt-password"
           v-model="password"
-          :type="showPassword ? 'text' : 'password'"
           :placeholder="t.operationModals.password"
-          autocomplete="new-password"
+          kind="new"
           :aria-invalid="tooShort"
           required
         />
         <span v-if="tooShort" class="app_error alert_error" role="alert">
           {{ t.operationModals.encryptMinimum }}
         </span>
-      </label>
+      </div>
 
-      <label class="dialog_field" for="encrypt-password-confirmation">
-        {{ t.operationModals.confirmPassword }}
-        <input
+      <div class="dialog_field">
+        <label for="encrypt-password-confirmation">{{ t.operationModals.confirmPassword }}</label>
+        <PasswordInput
           id="encrypt-password-confirmation"
           v-model="confirmPassword"
-          :type="showPassword ? 'text' : 'password'"
           :placeholder="t.operationModals.confirmPassword"
-          autocomplete="new-password"
+          kind="new"
           :aria-invalid="passwordMismatch"
           required
         />
         <span v-if="passwordMismatch" class="app_error alert_error" role="alert">
           {{ t.operationModals.passwordMismatch }}
         </span>
-      </label>
-
-      <button
-        type="button"
-        class="app_button app_button--small password_action"
-        data-testid="encrypt_show_password"
-        @click="showPassword = !showPassword"
-      >
-        {{ showPassword ? t.operationModals.hidePassword : t.operationModals.showPassword }}
-      </button>
+      </div>
     </template>
 
     <p class="encrypt_note" role="note">{{ t.operationModals.encryptKeyFile }}</p>

@@ -1,5 +1,10 @@
 pub mod archive;
 pub mod cloud;
+pub mod exif;
+pub mod naming;
+pub mod packer;
+pub mod parts;
+pub mod seven_zip;
 pub mod storage;
 pub mod sync;
 pub mod trash;

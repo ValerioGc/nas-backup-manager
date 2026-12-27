@@ -23,7 +23,8 @@ use secrets::{decrypt_secret, encrypt_secret};
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
 use std::{
-    collections::HashMap,
+    collections::{hash_map::DefaultHasher, HashMap},
+    hash::{Hash, Hasher},
     path::{Component, Path},
 };
 
@@ -185,6 +186,27 @@ pub struct ArchiveConfiguration {
     pub password: String,
     pub encrypt_file_info: bool,
     pub verify_archive: bool,
+    #[serde(default)]
+    pub scope: ArchiveScope,
+    /// Decimal megabytes over which the archive is divided, `None` for an archive never divided.
+    #[serde(default)]
+    pub max_part_mb: Option<u64>,
+}
+
+impl ArchiveConfiguration {
+    pub fn part_bytes(&self) -> Option<u64> {
+        self.max_part_mb.map(|size| size * 1_000_000)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ArchiveScope {
+    /// One archive with the whole folder.
+    #[default]
+    Folder,
+    /// An archive for each file.
+    Files,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -248,6 +270,8 @@ pub struct LastRun {
     /// `ok`, `failed` or `interrupted`.
     pub status: String,
     pub message: Option<String>,
+    /// Photos not renamed because they have no dates.
+    pub undated: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,8 +298,8 @@ macro_rules! columns {
         "id, rule_type, name, created_at, enabled, operation_data, origin_path,
          destination_path, cloud_path, same_destination, sync_mode, schedule_frequency,
          schedule_minute, schedule_weekday, schedule_day, schedule_month, duplicate_resolution,
-         verify_archived, last_run_at, last_run_status, last_run_message, archive_path,
-         archive_fingerprint"
+         verify_archived, last_run_at, last_run_status, last_run_message, last_run_undated,
+         archive_path, archive_fingerprint"
     };
 }
 
@@ -328,6 +352,7 @@ fn stored_rule(
         at,
         status,
         message: row.try_get("last_run_message").ok().flatten(),
+        undated: row.try_get("last_run_undated").unwrap_or_default(),
     });
     let rule = BackupRule {
         rule_type: row.try_get("rule_type").map_err(get)?,
@@ -452,7 +477,7 @@ pub async fn create_rule(
     require_passwords(&rule)?;
     own_cloud_folder(&state.database, &rule).await?;
     prepare_key(state.runner.launcher(), &mut rule, None).await?;
-    save(&state.database, &state.secret_cipher, &rule, false).await?;
+    save(&state.database, &state.secret_cipher, &rule, Records::Keep).await?;
     state.runner.rules_changed(Some(&rule.id)).await;
     Ok((StatusCode::CREATED, Json(without_passwords(rule))))
 }
@@ -481,8 +506,8 @@ pub async fn update_rule(
     prepare_key(state.runner.launcher(), &mut rule, Some(&current.rule)).await?;
     // After a change of origin, destination or sync mode the previous copies no longer belong to
     // the rule and stay where they are.
-    let forget = layout(&rule) != layout(&current.rule);
-    save(&state.database, &state.secret_cipher, &rule, forget).await?;
+    let records = records_after(&rule, &current.rule);
+    save(&state.database, &state.secret_cipher, &rule, records).await?;
     state.runner.rules_changed(Some(&id)).await;
     Ok(Json(without_passwords(rule)))
 }
@@ -648,8 +673,18 @@ async fn own_cloud_folder(db: &SqlitePool, rule: &BackupRule) -> Result<(), ApiE
     Ok(())
 }
 
-/// When these fields change the records are forgotten.
-fn layout(rule: &BackupRule) -> String {
+/// What happens to the records of a rule when it is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Records {
+    Keep,
+    /// The archives stay of the rule and are written again at the next run.
+    Renew,
+    Forget,
+}
+
+/// When these fields change the records are forgotten. An archive for each file has no name, so
+/// `named` leaves it out.
+fn layout(rule: &BackupRule, named: bool) -> String {
     let configurations = &rule.operation_configurations;
     serde_json::json!([
         rule.folders,
@@ -660,9 +695,42 @@ fn layout(rule: &BackupRule) -> String {
         configurations
             .archive
             .as_ref()
+            .filter(|_| named)
             .map(|archive| &archive.archive_name),
     ])
     .to_string()
+}
+
+/// Changes with anything that asks a real-time rule to go through its whole origin again.
+pub fn recipe(rule: &BackupRule) -> String {
+    let archive = &rule.operation_configurations.archive;
+    let mut hasher = DefaultHasher::new();
+    (layout(rule, true), serde_json::json!(archive).to_string()).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn records_after(rule: &BackupRule, current: &BackupRule) -> Records {
+    let archive = |rule: &BackupRule| rule.operation_configurations.archive.clone();
+    let (Some(after), Some(before)) = (archive(rule), archive(current)) else {
+        return if layout(rule, true) == layout(current, true) {
+            Records::Keep
+        } else {
+            Records::Forget
+        };
+    };
+    // A mirror keeps its archives in the previous form until those in the new one are complete.
+    let named = after.scope == before.scope && after.scope == ArchiveScope::Folder;
+    if layout(rule, named) != layout(current, named) {
+        return Records::Forget;
+    }
+    let same = after.password == before.password
+        && after.encrypt_file_info == before.encrypt_file_info
+        && after.max_part_mb == before.max_part_mb;
+    if same {
+        Records::Keep
+    } else {
+        Records::Renew
+    }
 }
 
 fn keep_passwords(rule: &mut BackupRule, current: &BackupRule) {
@@ -742,7 +810,7 @@ async fn save(
     db: &SqlitePool,
     cipher: &Aes256Gcm,
     rule: &BackupRule,
-    forget_files: bool,
+    records: Records,
 ) -> Result<(), ApiError> {
     let operation_data = encrypt_operation_data(rule, cipher)?;
     let schedule = rule.schedule.as_ref();
@@ -793,19 +861,25 @@ async fn save(
     .execute(&mut *transaction)
     .await
     .map_err(ApiError::internal)?;
-    if forget_files {
-        sqlx::query("DELETE FROM rule_files WHERE rule_id = ?")
+    let changes: &[&'static str] = match records {
+        Records::Keep => &[],
+        Records::Renew => &[
+            "UPDATE rule_files SET sealed_with = NULL WHERE rule_id = ?",
+            "UPDATE archive_files SET size = -1 WHERE rule_id = ?",
+            "UPDATE backup_rules SET archive_fingerprint = NULL WHERE id = ?",
+        ],
+        Records::Forget => &[
+            "DELETE FROM rule_files WHERE rule_id = ?",
+            "DELETE FROM archive_files WHERE rule_id = ?",
+            "UPDATE backup_rules SET archive_path = NULL, archive_fingerprint = NULL WHERE id = ?",
+        ],
+    };
+    for change in changes {
+        sqlx::query(*change)
             .bind(&rule.id)
             .execute(&mut *transaction)
             .await
             .map_err(ApiError::internal)?;
-        sqlx::query(
-            "UPDATE backup_rules SET archive_path = NULL, archive_fingerprint = NULL WHERE id = ?",
-        )
-        .bind(&rule.id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(ApiError::internal)?;
     }
     sqlx::query("DELETE FROM origin_filters WHERE rule_id = ?")
         .bind(&rule.id)
@@ -932,6 +1006,9 @@ fn validate_operations(rule: &BackupRule) -> Result<(), ApiError> {
     validate_operation_options(configurations)
 }
 
+/// Decimal megabytes a part of an archive can take, up to 1 TB.
+const PART_MB: std::ops::RangeInclusive<u64> = 10..=1_000_000;
+
 fn validate_operation_options(
     configurations: &FileOperationConfigurations,
 ) -> Result<(), ApiError> {
@@ -950,11 +1027,15 @@ fn validate_operation_options(
     }
     if let Some(archive) = &configurations.archive {
         let name = archive.archive_name.trim();
-        if name.is_empty()
+        let whole = archive.scope == ArchiveScope::Folder;
+        if (whole && name.is_empty())
             || name.len() > 200
             || name.starts_with('.')
             || name.contains(['/', '\0', '\\'])
             || archive.password.len() > 4096
+            || archive
+                .max_part_mb
+                .is_some_and(|size| !PART_MB.contains(&size))
         {
             return Err(ApiError::bad_request("Archive options are invalid."));
         }

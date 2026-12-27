@@ -1,34 +1,36 @@
-//! 7z archive of a rule, AES-256 encrypted and not solid so it can be updated in place. 7z reads
-//! the files through a folder of symlinks, and gets the password on standard input.
+//! 7z archive of the whole folder of a rule, which 7z reads through a folder of symlinks.
+//!
+//! In copy every run writes a new archive, divided by 7z when it is over the size chosen in the
+//! rule. A mirror keeps a single archive updated, not solid so 7z can change it in place, or the
+//! independent parts of `parts.rs` when the rule gives a size.
 
 use crate::{
     files::{
-        sync::free_name,
-        walk::{join, list, Stop, TEMPORARY},
+        packer::PACKED,
+        seven_zip::{self, is_archive, is_there, SevenZip},
+        sync::{numbered, remove_copy},
+        trash::Trash,
+        walk::{blocking, join, list, Progress, Stop, TEMPORARY},
     },
     rules::{
-        filters::Filters, rename, ArchiveConfiguration, BatchRenameConfiguration,
-        DuplicateResolution,
+        filters::Filters,
+        rename::{self, Named},
+        ArchiveConfiguration, BatchRenameConfiguration, DuplicateResolution,
     },
 };
+use sqlx::SqlitePool;
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{hash_map::DefaultHasher, HashSet},
     fs,
     hash::{Hash, Hasher},
     io,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command};
-
-/// Update switches that add new or changed files and drop removed ones.
-const SYNC: &str = "-up0q0r2x2y2z1w2";
 
 pub struct Archive<'a> {
     pub seven_zip: &'a str,
@@ -42,10 +44,11 @@ pub struct Archive<'a> {
     pub resolution: DuplicateResolution,
     pub verify: bool,
     pub previous: Option<&'a str>,
+    /// `None` for a previous archive to write again, as after a change of its password.
     pub fingerprint: Option<&'a str>,
     pub stamp: &'a str,
     pub cancel: &'a Arc<AtomicBool>,
-    pub copied: &'a AtomicU64,
+    pub progress: &'a Progress,
 }
 
 /// Archive left by a run, relative to the destination, with the fingerprint of its content.
@@ -56,15 +59,30 @@ pub struct Made {
     pub unchanged: bool,
 }
 
+/// A file of the origin that goes in the archive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Item {
+    pub folder: String,
+    pub name: String,
+    pub size: u64,
+    pub modified: i64,
+}
+
+impl Item {
+    pub fn path(&self) -> String {
+        join(&self.folder, &self.name)
+    }
+}
+
 /// Whether a name at the origin root comes from the rule itself. An in-place rule never takes it as
 /// a source file.
 pub fn is_own(name: &str, archive: &str) -> bool {
     name.starts_with(TEMPORARY)
         || name.starts_with(&format!("{archive}.7z"))
-        || (name.starts_with(&format!("{archive}-")) && name.ends_with(".7z"))
+        || (name.starts_with(&format!("{archive}-")) && is_archive(name))
 }
 
-fn prepare_links(links: &Path) -> io::Result<()> {
+pub fn prepare_links(links: &Path) -> io::Result<()> {
     match fs::remove_dir_all(links) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -73,89 +91,115 @@ fn prepare_links(links: &Path) -> io::Result<()> {
     fs::create_dir_all(links)
 }
 
-/// Fills the symlink folder and returns the count of the files and a fingerprint of their paths,
-/// sizes and times.
-pub fn link(
+fn unprepared(what: &Path, error: &io::Error) -> Stop {
+    Stop::Failed(format!("{} cannot be prepared: {error}", what.display()))
+}
+
+/// The files the rule takes from its origin. `own` is the archive of an in-place rule.
+pub fn collect(
     origin: &Path,
-    links: &Path,
     filters: &Filters,
-    rename: Option<&BatchRenameConfiguration>,
-    archive: &str,
-    same_folder: bool,
+    own: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<(u64, String), Stop> {
-    let failed = |what: &Path, error: io::Error| {
-        Stop::Failed(format!("{} cannot be prepared: {error}", what.display()))
-    };
-    prepare_links(links).map_err(|error| failed(links, error))?;
-    let mut hasher = DefaultHasher::new();
-    let mut count = 0;
+) -> Result<Vec<Item>, Stop> {
+    let mut items = Vec::new();
     let mut pending = vec![String::new()];
     while let Some(folder) = pending.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err(Stop::Interrupted);
         }
-        let entries =
-            list(&origin.join(&folder)).map_err(|error| failed(&origin.join(&folder), error))?;
-        for entry in entries {
-            if folder.is_empty() && same_folder && is_own(&entry.name, archive) {
+        let path = origin.join(&folder);
+        for entry in list(&path).map_err(|error| unprepared(&path, &error))? {
+            if folder.is_empty() && own.is_some_and(|archive| is_own(&entry.name, archive)) {
                 continue;
             }
-            let Some(facts) = entry.file else {
-                pending.push(join(&folder, &entry.name));
-                continue;
-            };
-            if !filters.admits(&entry.name, &facts) {
-                continue;
+            match entry.file {
+                None => pending.push(join(&folder, &entry.name)),
+                Some(facts) if filters.admits(&entry.name, &facts) => items.push(Item {
+                    folder: folder.clone(),
+                    name: entry.name,
+                    size: facts.size,
+                    modified: entry.modified,
+                }),
+                Some(_) => {}
             }
-            let name = rename.map_or_else(
-                || entry.name.clone(),
-                |rename| rename::renamed(&entry.name, rename),
-            );
-            let inside = join(&folder, &name);
-            let place = links.join(&inside);
-            if let Some(parent) = place.parent() {
-                fs::create_dir_all(parent).map_err(|error| failed(parent, error))?;
-            }
-            symlink(origin.join(join(&folder, &entry.name)), &place)
-                .map_err(|error| failed(&place, error))?;
-            (inside, facts.size, entry.modified).hash(&mut hasher);
-            count += 1;
         }
     }
-    Ok((count, format!("{count}:{:016x}", hasher.finish())))
+    Ok(items)
+}
+
+/// Changes with the paths, sizes and times of the files.
+fn fingerprint_of(items: &[Item]) -> String {
+    let mut hasher = DefaultHasher::new();
+    items.hash(&mut hasher);
+    format!("{}:{:016x}", items.len(), hasher.finish())
+}
+
+/// Fills the symlink folder with the names the files have in the archive, and returns the photos
+/// without the dates to be renamed with.
+fn link(
+    origin: &Path,
+    links: &Path,
+    items: &[Item],
+    rename: Option<&BatchRenameConfiguration>,
+    cancel: &AtomicBool,
+) -> Result<Vec<PathBuf>, Stop> {
+    prepare_links(links).map_err(|error| unprepared(links, &error))?;
+    let mut undated = Vec::new();
+    for item in items {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Interrupted);
+        }
+        let source = origin.join(item.path());
+        let named = match rename {
+            None => Named::unchanged(&item.name),
+            Some(rename) => rename::name_for(&item.name, rename, &source),
+        };
+        if named.undated {
+            undated.push(source.clone());
+        }
+        let place = links.join(&item.folder).join(named.name);
+        if let Some(parent) = place.parent() {
+            fs::create_dir_all(parent).map_err(|error| unprepared(parent, &error))?;
+        }
+        symlink(source, &place).map_err(|error| unprepared(&place, &error))?;
+    }
+    Ok(undated)
 }
 
 impl Archive<'_> {
-    pub async fn run(&self, same_folder: bool) -> Result<Made, Stop> {
-        let (origin, links, filters, rename) = (
+    pub async fn collect(&self, own: Option<&str>) -> Result<Vec<Item>, Stop> {
+        let (origin, filters, own, cancel) = (
             self.origin.to_path_buf(),
-            self.links.to_path_buf(),
             self.filters.clone(),
-            self.rename.cloned(),
-        );
-        let (name, cancel) = (
-            self.options.archive_name.trim().to_owned(),
+            own.map(str::to_owned),
             Arc::clone(self.cancel),
         );
-        let (count, fingerprint) = tokio::task::spawn_blocking(move || {
-            link(
-                &origin,
-                &links,
-                &filters,
-                rename.as_ref(),
-                &name,
-                same_folder,
-                &cancel,
-            )
-        })
-        .await
-        .map_err(|error| Stop::Failed(format!("the archive could not be prepared: {error}")))??;
-        let name = self.options.archive_name.trim();
+        blocking(move || collect(&origin, &filters, own.as_deref(), &cancel)).await?
+    }
 
+    pub async fn link(&self, items: Vec<Item>) -> Result<(), Stop> {
+        let (origin, links, rename, cancel) = (
+            self.origin.to_path_buf(),
+            self.links.to_path_buf(),
+            self.rename.cloned(),
+            Arc::clone(self.cancel),
+        );
+        let undated =
+            blocking(move || link(&origin, &links, &items, rename.as_ref(), &cancel)).await??;
+        for photo in undated {
+            self.progress.undated(photo);
+        }
+        Ok(())
+    }
+
+    pub async fn run(&self, same_folder: bool) -> Result<Made, Stop> {
+        let name = self.options.archive_name.trim();
+        let items = self.collect(same_folder.then_some(name)).await?;
+        let (count, fingerprint) = (items.len(), fingerprint_of(&items));
         let previous = self
             .previous
-            .filter(|path| self.destination.join(path).is_file());
+            .filter(|path| is_there(&self.destination.join(path)));
         if let (Some(previous), Some(before)) = (previous, self.fingerprint) {
             if before == fingerprint {
                 return Ok(Made {
@@ -168,39 +212,31 @@ impl Archive<'_> {
         if count == 0 && !self.mirror {
             return Err(Stop::Failed("there is nothing to archive".to_owned()));
         }
+        self.link(items).await?;
 
-        let wanted = if self.mirror {
-            format!("{name}.7z")
-        } else {
-            format!("{name}-{}.7z", self.stamp)
-        };
         let path = match previous {
             Some(previous) if self.mirror => {
-                self.update(&self.destination.join(previous)).await?;
+                let archive = self.destination.join(previous);
+                if self.fingerprint.is_some() && archive.is_file() {
+                    self.tool().update(&archive, self.links).await?;
+                } else {
+                    self.create(&archive, None).await?;
+                }
                 previous.to_owned()
             }
             _ => {
-                let mut path = wanted.clone();
-                if self.destination.join(&wanted).exists() {
-                    match self.resolution {
-                        DuplicateResolution::Overwrite => {}
-                        DuplicateResolution::Ignore => {
-                            return Err(Stop::Failed(format!(
-                            "{wanted} is already in the destination and the rule leaves it alone"
-                        )))
-                        }
-                        DuplicateResolution::Copy => path = free_name(self.destination, &wanted),
-                    }
-                }
-                self.create(&self.destination.join(&path)).await?;
+                let path = self.free_path()?;
+                let part = self.options.part_bytes().filter(|_| !self.mirror);
+                self.create(&self.destination.join(&path), part).await?;
                 path
             }
         };
         if self.verify || self.options.verify_archive {
-            self.seven(&["t", "-bd"], &self.destination.join(&path), 1, None)
-                .await?;
+            self.tool().check(&self.destination.join(&path)).await?;
         }
-        self.copied.fetch_add(count, Ordering::Relaxed);
+        self.progress
+            .copied
+            .fetch_add(count as u64, Ordering::Relaxed);
         Ok(Made {
             path,
             fingerprint,
@@ -208,15 +244,50 @@ impl Archive<'_> {
         })
     }
 
-    async fn create(&self, target: &Path) -> Result<(), Stop> {
+    /// The name of a new archive, once the one in the way is resolved as the rule says.
+    fn free_path(&self) -> Result<String, Stop> {
+        let name = self.options.archive_name.trim();
+        let wanted = if self.mirror {
+            format!("{name}{PACKED}")
+        } else {
+            format!("{name}-{}{PACKED}", self.stamp)
+        };
+        let taken = |name: &str| is_there(&self.destination.join(name));
+        if !taken(&wanted) {
+            return Ok(wanted);
+        }
+        match self.resolution {
+            DuplicateResolution::Overwrite => Ok(wanted),
+            DuplicateResolution::Copy => Ok(numbered(&wanted, |name| !taken(name))),
+            DuplicateResolution::Ignore => Err(Stop::Failed(format!(
+                "{wanted} is already in the destination and the rule leaves it alone"
+            ))),
+        }
+    }
+
+    pub fn tool(&self) -> SevenZip<'_> {
+        SevenZip {
+            program: self.seven_zip,
+            password: &self.options.password,
+            hide_names: self.options.encrypt_file_info,
+            cancel: self.cancel,
+        }
+    }
+
+    /// Writes the linked files through a temporary archive, divided in pieces of `part` bytes when
+    /// given.
+    pub async fn create(&self, target: &Path, part: Option<u64>) -> Result<(), Stop> {
         let temporary = target.with_file_name(format!("{TEMPORARY}{}.7z", std::process::id()));
-        let _ = tokio::fs::remove_file(&temporary).await;
+        let clean = || {
+            let temporary = temporary.clone();
+            blocking(move || seven_zip::remove(&temporary, None))
+        };
+        clean().await?.ok();
         let outcome = async {
-            // The password plus the confirmation that p7zip 16.02 asks for.
-            self.seven(&self.writing("a"), &temporary, 2, Some(self.links))
-                .await?;
-            tokio::fs::rename(&temporary, target)
-                .await
+            self.tool().create(&temporary, self.links, part).await?;
+            let (made, place) = (temporary.clone(), target.to_path_buf());
+            blocking(move || seven_zip::put_in_place(&made, &place))
+                .await?
                 .map_err(|error| {
                     Stop::Failed(format!(
                         "{} cannot be put in place: {error}",
@@ -226,86 +297,90 @@ impl Archive<'_> {
         }
         .await;
         if outcome.is_err() {
-            let _ = tokio::fs::remove_file(&temporary).await;
+            clean().await?.ok();
         }
         outcome
     }
+}
 
-    async fn update(&self, archive: &Path) -> Result<(), Stop> {
-        let mut arguments = self.writing("u");
-        arguments.push(SYNC);
-        // One password to open the archive, one for the new content and its confirmation.
-        self.seven(&arguments, archive, 3, Some(self.links)).await
+/// How a mirror archives its folder now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Whole,
+    Parts,
+    Files,
+}
+
+/// Removes what the mirror wrote in another form before the rule was edited. It is called once
+/// the archives in the current form are complete.
+pub async fn retire_others(
+    db: &SqlitePool,
+    rule_id: &str,
+    destination: &Path,
+    trash: Option<&Trash>,
+    form: Form,
+    progress: &Progress,
+) -> Result<(), Stop> {
+    let others = [
+        (
+            Form::Whole,
+            "SELECT archive_path FROM backup_rules WHERE id = ? AND archive_path IS NOT NULL",
+            "UPDATE backup_rules SET archive_path = NULL, archive_fingerprint = NULL WHERE id = ?",
+        ),
+        (
+            Form::Parts,
+            "SELECT DISTINCT part FROM archive_files WHERE rule_id = ?",
+            "DELETE FROM archive_files WHERE rule_id = ?",
+        ),
+        (
+            Form::Files,
+            "SELECT destination FROM rule_files WHERE rule_id = ?",
+            "DELETE FROM rule_files WHERE rule_id = ?",
+        ),
+    ];
+    let mut current: HashSet<String> = HashSet::new();
+    for (_, find, _) in others.iter().filter(|(other, _, _)| *other == form) {
+        current.extend(
+            sqlx::query_scalar::<_, String>(*find)
+                .bind(rule_id)
+                .fetch_all(db)
+                .await?,
+        );
     }
-
-    fn writing(&self, command: &'static str) -> Vec<&'static str> {
-        let mut arguments = vec![command, "-bd", "-t7z", "-mx=5", "-ms=off", "-mmt=2", "-p"];
-        if self.options.encrypt_file_info {
-            arguments.push("-mhe=on");
+    for (_, find, forget) in others.into_iter().filter(|(other, _, _)| *other != form) {
+        let mut old: Vec<String> = sqlx::query_scalar(find).bind(rule_id).fetch_all(db).await?;
+        if old.is_empty() {
+            continue;
         }
-        arguments
-    }
-
-    /// Writes the password `times` times on standard input. With `folder`, 7z runs from there and
-    /// adds its content.
-    async fn seven(
-        &self,
-        arguments: &[&str],
-        archive: &Path,
-        times: usize,
-        folder: Option<&Path>,
-    ) -> Result<(), Stop> {
-        let mut command = Command::new(self.seven_zip);
-        command
-            .args(arguments)
-            .arg(archive)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(folder) = folder {
-            command.current_dir(folder).arg(".");
-        }
-        let mut child = command.spawn().map_err(|error| {
-            Stop::Failed(format!(
-                "7-Zip cannot be started ({}): {error}",
-                self.seven_zip
-            ))
-        })?;
-        if let Some(mut input) = child.stdin.take() {
-            let password = format!("{}\n", self.options.password).repeat(times);
-            let _ = input.write_all(password.as_bytes()).await;
-        }
-        let output = async {
-            let output = child.wait_with_output().await;
-            output.map_err(|error| Stop::Failed(format!("7-Zip stopped: {error}")))
-        };
-        tokio::pin!(output);
-        let output = loop {
-            tokio::select! {
-                output = &mut output => break output?,
-                () = tokio::time::sleep(Duration::from_millis(500)) => {
-                    if self.cancel.load(Ordering::Relaxed) {
-                        // Dropping the child kills 7z.
-                        return Err(Stop::Interrupted);
-                    }
-                }
+        // A new archive may have taken the name of a previous one.
+        old.retain(|archive| !current.contains(archive));
+        let (folder, trash) = (destination.to_path_buf(), trash.cloned());
+        let removed = blocking(move || {
+            old.iter()
+                .try_for_each(|archive| remove_archive(&folder, archive, trash.as_ref()))
+        })
+        .await?;
+        match removed {
+            Ok(()) => {
+                sqlx::query(forget).bind(rule_id).execute(db).await?;
             }
-        };
-        if output.status.success() {
-            return Ok(());
+            Err(error) => {
+                progress.fail(format!("the previous archives cannot be removed: {error}"));
+            }
         }
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail
-            .lines()
-            .rfind(|line| !line.trim().is_empty())
-            .unwrap_or("no detail");
-        Err(Stop::Failed(format!(
-            "7-Zip ended with {} on {}: {detail}",
-            output.status,
-            archive.display()
-        )))
     }
+    Ok(())
+}
+
+/// Removes an archive with its pieces, and the folders it leaves empty.
+pub fn remove_archive(destination: &Path, relative: &str, trash: Option<&Trash>) -> io::Result<()> {
+    let pieces = seven_zip::pieces(&destination.join(relative));
+    for piece in pieces {
+        if let Ok(relative) = piece.strip_prefix(destination) {
+            remove_copy(destination, &relative.to_string_lossy(), trash)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn links_of(work: &Path, rule_id: &str) -> PathBuf {

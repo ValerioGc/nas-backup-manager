@@ -29,7 +29,7 @@ it('asks for a password of the rule of at least 14 characters, typed twice', asy
   expect(wrapper.get(submit()).attributes('disabled')).toBeDefined();
 
   await wrapper.get('#encrypt-password-confirmation').setValue('a long rule password');
-  await wrapper.get('[data-testid="encrypt_show_password"]').trigger('click');
+  await wrapper.get('[data-testid="encrypt-password-toggle"]').trigger('click');
   expect(wrapper.get('#encrypt-password').attributes('type')).toBe('text');
   await wrapper.get('form').trigger('submit');
 

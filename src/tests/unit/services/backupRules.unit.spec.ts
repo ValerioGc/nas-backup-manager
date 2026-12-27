@@ -49,6 +49,8 @@ const rule: BackupRule = {
       password: 'test-password',
       encryptFileInfo: true,
       verifyArchive: true,
+      scope: 'folder',
+      maxPartMb: null,
     },
     encrypt: null,
   },
@@ -58,7 +60,7 @@ const rule: BackupRule = {
 
 const listed: ListedRule = {
   ...rule,
-  lastRun: { at: 1_790_000_000_000, status: 'failed', message: 'disk full' },
+  lastRun: { at: 1_790_000_000_000, status: 'failed', message: 'disk full', undated: 0 },
   nextRunAt: null,
   running: false,
 };
@@ -78,7 +80,8 @@ it('refuses a rule without how its runs went', async () => {
     rule,
     { ...listed, running: 'no' },
     { ...listed, nextRunAt: 'soon' },
-    { ...listed, lastRun: { at: 1, status: 'maybe', message: null } },
+    { ...listed, lastRun: { at: 1, status: 'maybe', message: null, undated: 0 } },
+    { ...listed, lastRun: { at: 1, status: 'ok', message: null } },
     { ...listed, name: 3 },
     { ...listed, syncMode: 'move' },
     { ...listed, filters: [{ ...listed.filters[0], action: 'keep' }] },

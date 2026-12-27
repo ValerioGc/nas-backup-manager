@@ -13,21 +13,31 @@ const props = defineProps<{
 const { t } = useI18n();
 const dateTime = useDateTime();
 
-const state = computed(() =>
-  props.running ? 'running' : (props.lastRun?.status ?? ('never' as const)),
-);
+const state = computed(() => {
+  if (props.running) {
+    return 'running';
+  }
+  const last = props.lastRun;
+  return last?.status === 'ok' && last.undated > 0 ? 'warning' : (last?.status ?? 'never');
+});
+
+function undatedText(count: number): string {
+  const { one, many } = t.value.undatedPhotos;
+  return count === 1 ? one : many.replace('{count}', String(count));
+}
 
 const details = computed(() => {
-  if (props.running) {
+  if (state.value === 'running') {
     return [t.value.runStatus.running];
   }
   const last = props.lastRun;
-  if (!last) {
+  if (!last || state.value === 'never') {
     return [t.value.never];
   }
   return [
-    t.value.runStatus[last.status],
+    t.value.runStatus[state.value],
     t.value.lastRunAt.replace('{date}', dateTime(last.at)),
+    ...(last.undated > 0 ? [undatedText(last.undated)] : []),
     ...(last.message ? [last.message] : []),
   ];
 });
@@ -93,6 +103,11 @@ function show(event: Event) {
   &--ok {
     --run-icon: url('@/assets/icons/status-ok.svg');
     --run-color: var(--tone-success);
+  }
+
+  &--warning {
+    --run-icon: url('@/assets/icons/status-warning.svg');
+    --run-color: var(--tone-warning);
   }
 
   &--failed {

@@ -5,9 +5,15 @@
 //! `name.gpg` straight from the original. The record keeps size and time of the original and the
 //! key of the copy, so an unchanged file is not copied again, and a copy in clear or with another
 //! key is. A file already encrypted in the origin is copied as it is.
+//!
+//! A rule that archives each file writes `name.7z` in the same way, one file at a time.
 
 use crate::{
     files::{
+        archive::remove_archive,
+        naming,
+        packer::{Packer, PACKED},
+        seven_zip::{is_archive, is_there},
         trash::Trash,
         walk::{
             blocking, join, list, nanoseconds, parts, Copied, Entry, Place, Progress, Record,
@@ -20,7 +26,7 @@ use crate::{
     },
     rules::{
         filters::{Facts, Filters},
-        rename, BatchRenameConfiguration, DuplicateResolution,
+        BatchRenameConfiguration, DuplicateResolution,
     },
 };
 use sqlx::SqlitePool;
@@ -60,6 +66,8 @@ pub struct Sync<'a> {
     pub removable: u64,
     /// Encryption of the copies, `None` when they stay readable.
     pub seal: Option<&'a Sealer<'a>>,
+    /// Archives each copy on its own, never together with `seal`.
+    pub pack: Option<&'a Packer<'a>>,
 }
 
 /// Encryption of the copies of a run, gathered until they fill one request to the engine.
@@ -396,7 +404,7 @@ fn same_bytes(left: &Path, right: &Path, cancel: &AtomicBool) -> Result<bool, St
 }
 
 /// Uses the trash when available, then removes the folders left empty up to the destination.
-fn remove_copy(destination: &Path, relative: &str, trash: Option<&Trash>) -> io::Result<()> {
+pub fn remove_copy(destination: &Path, relative: &str, trash: Option<&Trash>) -> io::Result<()> {
     let path = destination.join(relative);
     let removed = match trash {
         Some(trash) if fs::symlink_metadata(&path).is_ok() => trash.discard(&path),
@@ -446,11 +454,13 @@ impl Place for Sync<'_> {
             let Some(facts) = entry.file else {
                 continue;
             };
-            if !self.filters.admits(&entry.name, &facts) {
+            // Among its originals the rule cannot tell its archives from others, so it takes none.
+            let archived = self.pack.is_some() && self.in_place() && is_archive(&entry.name);
+            if archived || !self.filters.admits(&entry.name, &facts) {
                 continue;
             }
             let record = records.get(&entry.name);
-            let relative = match self.plan(folder, entry, &facts, record) {
+            let relative = match self.plan(folder, entry, &facts, record).await? {
                 Plan::Skip => continue,
                 Plan::Adopt(relative) => {
                     let copy = Copied::readable(&relative, &facts, entry.modified);
@@ -474,6 +484,27 @@ impl Place for Sync<'_> {
                 };
                 if seal.add(copy, self.destination) {
                     self.flush().await?;
+                }
+                continue;
+            }
+            if let Some(pack) = self.pack {
+                let relative = format!("{relative}{PACKED}");
+                let target = self.destination.join(&relative);
+                let name = self.name_of(folder, entry).await?;
+                match pack
+                    .write(&source, &name, &target, self.verify, self.trash)
+                    .await
+                {
+                    Ok(()) => {
+                        self.progress.copied.fetch_add(1, Ordering::Relaxed);
+                        let copy = Copied {
+                            sealed_with: Some(PACKED),
+                            ..Copied::readable(&relative, &facts, entry.modified)
+                        };
+                        self.scope().note(folder, &entry.name, copy).await?;
+                    }
+                    Err(Stop::Interrupted) => break,
+                    Err(Stop::Failed(error)) => self.progress.fail(error),
                 }
                 continue;
             }
@@ -501,9 +532,15 @@ impl Place for Sync<'_> {
     async fn discard(&self, record: &Record) -> Result<Result<(), String>, Stop> {
         let destination = self.destination.to_path_buf();
         let relative = record.destination.clone();
-        let trash = self.trash.cloned();
-        let removed =
-            blocking(move || remove_copy(&destination, &relative, trash.as_ref())).await?;
+        let (trash, packed) = (self.trash.cloned(), self.pack.is_some());
+        let removed = blocking(move || {
+            if packed {
+                remove_archive(&destination, &relative, trash.as_ref())
+            } else {
+                remove_copy(&destination, &relative, trash.as_ref())
+            }
+        })
+        .await?;
         Ok(removed.map_err(|error| {
             format!(
                 "{} cannot be removed: {error}",
@@ -521,7 +558,7 @@ impl Sync<'_> {
         in_place: bool,
         changed: Option<Vec<String>>,
     ) -> Result<(), Stop> {
-        let outcome = if in_place {
+        let outcome = if in_place && self.pack.is_none() {
             self.rename_parts(changed).await
         } else {
             self.changes(changed).await
@@ -541,15 +578,47 @@ impl Sync<'_> {
         Ok(())
     }
 
+    fn in_place(&self) -> bool {
+        self.origin == self.destination
+    }
+
+    async fn name_of(&self, folder: &str, entry: &Entry) -> Result<String, Stop> {
+        let source = self.origin.join(join(folder, &entry.name));
+        naming::name_of(self.rename, &entry.name, source, self.progress).await
+    }
+
+    fn is_copied(&self, destination: &str) -> bool {
+        let path = self.destination.join(destination);
+        if self.pack.is_some() {
+            is_there(&path)
+        } else {
+            path.exists()
+        }
+    }
+
+    /// What `sealed_with` holds for a copy up to date, `None` when the copies stay readable.
+    fn mark(&self) -> Option<&str> {
+        self.pack
+            .map(|_| PACKED)
+            .or_else(|| self.seal.map(|seal| seal.lock.id()))
+    }
+
     fn plain_of<'r>(&self, destination: &'r str, name: &str) -> &'r str {
+        if self.pack.is_some() {
+            return destination.strip_suffix(PACKED).unwrap_or(destination);
+        }
         if self.seal.is_none() || is_sealed(name) {
             return destination;
         }
         destination.strip_suffix(SEALED).unwrap_or(destination)
     }
 
-    /// Whether a destination path is taken, in clear or, for an encrypting rule, encrypted.
+    /// Whether a destination path is taken, in clear or, for an encrypting rule, encrypted. A rule
+    /// that archives each file only looks at the archives.
     fn taken(&self, relative: &str) -> bool {
+        if self.pack.is_some() {
+            return self.is_copied(&format!("{relative}{PACKED}"));
+        }
         self.destination.join(relative).exists()
             || (self.seal.is_some()
                 && self
@@ -560,47 +629,60 @@ impl Sync<'_> {
 
     /// Keeps an unchanged copy, adopts an identical file, updates the copy of a mirror or resolves
     /// a name conflict. An encrypting rule never adopts, since an encrypted file cannot be compared
-    /// with its original.
-    fn plan(&self, folder: &str, entry: &Entry, facts: &Facts, record: Option<&Record>) -> Plan {
-        let name = self.rename.map_or_else(
-            || entry.name.clone(),
-            |rename| rename::renamed(&entry.name, rename),
-        );
+    /// with its original, and neither does one that archives each file.
+    async fn plan(
+        &self,
+        folder: &str,
+        entry: &Entry,
+        facts: &Facts,
+        record: Option<&Record>,
+    ) -> Result<Plan, Stop> {
+        let again = |record: &Record| {
+            Plan::Copy(self.plain_of(&record.destination, &entry.name).to_owned())
+        };
         let unchanged = record.filter(|record| {
             record.size == facts.size as i64
                 && record.modified == entry.modified
-                && self.destination.join(&record.destination).exists()
+                && self.is_copied(&record.destination)
         });
         if let Some(record) = unchanged {
-            let lock = self.seal.map(|seal| seal.lock.id());
-            if lock.is_none() || record.sealed_with.as_deref() == lock {
-                return Plan::Skip;
+            let mark = self.mark();
+            if mark.is_none() || record.sealed_with.as_deref() == mark {
+                return Ok(Plan::Skip);
             }
-            return Plan::Copy(self.plain_of(&record.destination, &name).to_owned());
+            return Ok(again(record));
         }
+        // A mirror updates its own copy in place, other conflicts follow the rule.
+        if let Some(record) = record.filter(|_| self.mirror) {
+            return Ok(again(record));
+        }
+        let name = self.name_of(folder, entry).await?;
         let wanted = join(folder, &name);
         // A copy made before a crash or by hand, with the same size and time, is adopted.
-        if self.seal.is_none()
+        if self.mark().is_none()
             && record.is_none()
             && same_file(&self.destination.join(&wanted), facts, entry.modified)
         {
-            return Plan::Adopt(wanted);
+            return Ok(Plan::Adopt(wanted));
         }
-        // A mirror updates its own copy in place, other conflicts follow the rule.
-        match record {
-            Some(record) if self.mirror => {
-                Plan::Copy(self.plain_of(&record.destination, &name).to_owned())
+        if !self.taken(&wanted) {
+            return Ok(Plan::Copy(wanted));
+        }
+        Ok(match self.resolution {
+            DuplicateResolution::Overwrite => Plan::Copy(wanted),
+            DuplicateResolution::Ignore => Plan::Skip,
+            DuplicateResolution::Copy => {
+                let beside = self.destination.join(folder);
+                let free = if self.pack.is_some() {
+                    numbered(&name, |name| {
+                        !is_there(&beside.join(format!("{name}{PACKED}")))
+                    })
+                } else {
+                    free_name_beside(&beside, &name, self.seal.is_some())
+                };
+                Plan::Copy(join(folder, &free))
             }
-            _ if self.taken(&wanted) => match self.resolution {
-                DuplicateResolution::Overwrite => Plan::Copy(wanted),
-                DuplicateResolution::Ignore => Plan::Skip,
-                DuplicateResolution::Copy => Plan::Copy(join(
-                    folder,
-                    &free_name_beside(&self.destination.join(folder), &name, self.seal.is_some()),
-                )),
-            },
-            _ => Plan::Copy(wanted),
-        }
+        })
     }
 
     /// Hands the waiting originals to the engine and records the copies it wrote. A copy not
@@ -719,18 +801,15 @@ impl Sync<'_> {
         Ok(())
     }
 
-    async fn rename_file(
-        &self,
-        folder: &str,
-        entry: &Entry,
-        facts: &Facts,
-        rename: &BatchRenameConfiguration,
-    ) -> Result<(), Stop> {
-        if rename::carries(&entry.name, rename) || !self.filters.admits(&entry.name, facts) {
+    async fn rename_file(&self, folder: &str, entry: &Entry, facts: &Facts) -> Result<(), Stop> {
+        if !self.filters.admits(&entry.name, facts) {
+            return Ok(());
+        }
+        let mut name = self.name_of(folder, entry).await?;
+        if name == entry.name {
             return Ok(());
         }
         let directory = self.origin.join(folder);
-        let mut name = rename::renamed(&entry.name, rename);
         if directory.join(&name).exists() {
             match self.resolution {
                 DuplicateResolution::Overwrite => {}
@@ -753,9 +832,9 @@ impl Sync<'_> {
 
     /// Renames in place the origin files the rule takes under `root`.
     pub async fn rename_in_place(&self, root: &str, recursive: bool) -> Result<(), Stop> {
-        let rename = self
-            .rename
-            .ok_or_else(|| Stop::Failed("there is nothing to rename".to_owned()))?;
+        if self.rename.is_none() {
+            return Err(Stop::Failed("there is nothing to rename".to_owned()));
+        }
         let mut pending = vec![root.to_owned()];
         while let Some(folder) = pending.pop() {
             if self.scope().interrupted() {
@@ -780,7 +859,7 @@ impl Sync<'_> {
                     }
                     continue;
                 };
-                self.rename_file(&folder, entry, &facts, rename).await?;
+                self.rename_file(&folder, entry, &facts).await?;
             }
         }
         Ok(())

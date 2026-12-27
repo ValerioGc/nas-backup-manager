@@ -12,7 +12,6 @@ withDefaults(
     addLabel: string;
     emptyIcon: string;
     emptyTitle: string;
-    emptyDescription: string;
     actionsLabel?: string;
     canAdd?: boolean;
   }>(),
@@ -44,12 +43,7 @@ const emit = defineEmits<{ add: [] }>();
       <slot name="notice"></slot>
     </div>
 
-    <NasEmptyState
-      v-if="list.length === 0"
-      class="empty_state"
-      :title="emptyTitle"
-      :description="emptyDescription"
-    >
+    <NasEmptyState v-if="list.length === 0" class="empty_state" :title="emptyTitle">
       <template #icon>
         <span class="nas_empty_badge" aria-hidden="true">
           <img class="empty_icon" :src="emptyIcon" alt="" />
@@ -125,6 +119,7 @@ th {
 
 .empty_state {
   min-height: 280px;
+  align-content: center;
   border: 1px dashed var(--nas-border);
   border-radius: 12px;
   background: var(--nas-surface);

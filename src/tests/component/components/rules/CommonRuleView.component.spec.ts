@@ -4,6 +4,7 @@ import App from '@/App.vue';
 import CommonRuleView from '@/components/rules/CommonRuleView.vue';
 import arrowLeft from '@/assets/icons/arrow-left.svg?url';
 import arrowRight from '@/assets/icons/arrow-right.svg?url';
+import { everyFile } from '@/services/backupRules';
 import { messages, setLocale } from '@/i18n';
 import { requestPowerSchedule } from '@/services/nasShell';
 import type { BackupRule, SectionCode } from '@/types/backup';
@@ -42,9 +43,9 @@ afterEach(() => {
 });
 
 it.each<[SectionCode, string, number]>([
-  ['scheduled', messages.en.stepLabels.folders, 5],
-  ['cloud', messages.en.stepLabels.folders, 5],
-  ['rtl', messages.en.stepLabels.folders, 4],
+  ['scheduled', messages.en.stepLabels.folders, 6],
+  ['cloud', messages.en.stepLabels.folders, 6],
+  ['rtl', messages.en.stepLabels.folders, 5],
 ])('shows the first step for the %s section', (section, firstStep, steps) => {
   setLocale('en');
   const wrapper = mount(CommonRuleView, { props: { section } });
@@ -69,10 +70,11 @@ it('keeps filters across steps and saves them with the selected section', async 
   await wrapper.findAll('section button').at(-1)!.trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Back').trigger('click');
-  expect(wrapper.findAll('tbody tr')).toHaveLength(1);
+  expect(wrapper.findAll('tbody tr')).toHaveLength(2);
   await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   expect(wrapper.get('h3').text()).toBe(messages.en.stepLabels.destination);
+  await footerButton('Next').trigger('click');
   await footerButton('Save').trigger('click');
 
   expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
@@ -82,8 +84,9 @@ it('keeps filters across steps and saves them with the selected section', async 
     schedule: { frequency: 'daily', time: '02:00', weekday: null, day: null, month: null },
     name: 'Rule',
     filters: [
+      everyFile(),
       {
-        id: 1,
+        id: 2,
         action: 'include',
         fileType: '*',
         status: 'updated',
@@ -128,6 +131,7 @@ it('saves a cloud rule that follows the changes, encrypted from the start', asyn
   await footerButton('Next').trigger('click');
   expect(wrapper.text()).toContain(messages.en.destinationOptions.mirrorCloudHint);
   expect(wrapper.find('select').exists()).toBe(false);
+  await footerButton('Next').trigger('click');
   await footerButton('Save').trigger('click');
 
   expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
@@ -156,6 +160,7 @@ it('saves a cloud rule with a schedule and says what leaving out the encryption 
   expect(wrapper.get('[data-testid="cloud_readable"]').text()).toBe(
     messages.en.fileOperations.cloudReadable,
   );
+  await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Save').trigger('click');
 
@@ -193,6 +198,7 @@ it('goes past the folders only once they are chosen and saves them with the rule
   expect(wrapper.emitted('dirty-change')?.at(-1)).toEqual([true]);
   await footerButton('Next').trigger('click');
   await chooseSchedule(wrapper);
+  await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
@@ -274,6 +280,22 @@ it('submits modal options with the rule only at the final step', async () => {
   expect(wrapper.emitted('save')).toBeUndefined();
   await footerButton('Next').trigger('click');
   expect(wrapper.emitted('save')).toBeUndefined();
+  await footerButton('Next').trigger('click');
+  expect(wrapper.get('h3').text()).toBe(messages.en.stepLabels.summary);
+  const summary = (id: string) =>
+    wrapper.findAll(`[data-testid="summary_${id}"] dd span`).map((line) => line.text());
+  expect(summary('name')).toEqual(['Rule']);
+  expect(summary('origin')).toEqual(['/Folder 1']);
+  expect(summary('destination')).toEqual(['/Folder 2']);
+  expect(summary('schedule')).toEqual(['Every day at 02:00']);
+  expect(summary('filters')).toEqual([messages.en.summary.everyFile]);
+  expect(summary('archive')).toEqual([
+    messages.en.operationModals.archiveFolder,
+    'Archive name · daily',
+    messages.en.operationModals.verifyArchive,
+  ]);
+  expect(summary('mode')).toEqual([messages.en.destinationOptions.mirror]);
+  expect(wrapper.text()).not.toContain('secret');
   await footerButton('Save').trigger('click');
 
   expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
@@ -306,6 +328,7 @@ it('saves the rule under the section where it was created', async () => {
   const footerButton = (label: string) =>
     wrapper.findAll('footer button').find((button) => button.text() === label)!;
   await chooseFolders(wrapper);
+  await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
   await footerButton('Next').trigger('click');
@@ -361,6 +384,7 @@ it('saves a real-time rule without a schedule, with its destination options', as
   await footerButton('Next').trigger('click');
   await wrapper.get('select').setValue('ignore');
   await wrapper.get('input[type="checkbox"]').setValue(true);
+  await footerButton('Next').trigger('click');
   await footerButton('Save').trigger('click');
 
   expect(requestPowerSchedule).not.toHaveBeenCalled();
@@ -396,7 +420,14 @@ it('edits a saved rule with its choices filled in and its id kept', async () => 
     operations: ['archive'],
     operationConfigurations: {
       batchRename: null,
-      archive: { archiveName: 'daily', password: '', encryptFileInfo: true, verifyArchive: false },
+      archive: {
+        archiveName: 'daily',
+        password: '',
+        encryptFileInfo: true,
+        verifyArchive: false,
+        scope: 'folder',
+        maxPartMb: null,
+      },
       encrypt: null,
     },
   });
@@ -477,6 +508,7 @@ it('writes into the watched folder only with an operation, and never mirrors it'
   await wrapper.get('form').trigger('submit');
   await footerButton('Next').trigger('click');
   expect(wrapper.find('[data-testid="sync_mirror"]').exists()).toBe(false);
+  await footerButton('Next').trigger('click');
   await footerButton('Save').trigger('click');
 
   expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({

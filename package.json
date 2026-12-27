@@ -34,7 +34,7 @@
     "postinstall": "nas-base-app lock --sync"
   },
   "dependencies": {
-    "@valeriogc/nas-base-app": "0.9.5",
+    "@valeriogc/nas-base-app": "0.9.7",
     "vue": "3.5.48"
   },
   "devDependencies": {

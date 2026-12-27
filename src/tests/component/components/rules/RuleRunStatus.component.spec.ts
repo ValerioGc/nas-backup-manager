@@ -13,7 +13,7 @@ it.each([
   const wrapper = mount(RuleRunStatus, {
     props: {
       running: false,
-      lastRun: { at: Date.UTC(2026, 9, 10, 16, 30), status, message: null },
+      lastRun: { at: Date.UTC(2026, 9, 10, 16, 30), status, message: null, undated: 0 },
     },
   });
   const icon = wrapper.get(`[data-testid="run_status_${status}"]`);
@@ -39,4 +39,20 @@ it('says when a rule runs or never ran', () => {
   expect(never.get('[data-testid="run_status_never"]').attributes('aria-label')).toBe(
     messages.en.never,
   );
+});
+
+it.each([
+  [1, messages.it.undatedPhotos.one],
+  [12, '12 foto senza data, nomi non modificati'],
+])('warns about %i photos without a date', async (undated, text) => {
+  const wrapper = mount(RuleRunStatus, {
+    props: {
+      running: false,
+      lastRun: { at: Date.UTC(2026, 9, 10, 16, 30), status: 'ok', message: null, undated },
+    },
+  });
+  const icon = wrapper.get('[data-testid="run_status_warning"]');
+  expect(icon.attributes('aria-label')).toContain(messages.it.runStatus.warning);
+  await icon.trigger('focus');
+  expect(icon.findAll('.run_tooltip_line').at(-1)!.text()).toBe(text);
 });

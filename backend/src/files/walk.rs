@@ -12,7 +12,7 @@ use std::{
     fs,
     future::Future,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
@@ -29,6 +29,8 @@ pub struct Progress {
     pub copied: AtomicU64,
     pub removed: AtomicU64,
     errors: Mutex<Vec<String>>,
+    /// Photos that keep their name because they have no dates.
+    undated: Mutex<HashSet<PathBuf>>,
     /// Whether the run stopped for something that passes by itself, such as a missing connection.
     pub again: AtomicBool,
 }
@@ -41,6 +43,16 @@ impl Progress {
                 errors.push(error);
             }
         }
+    }
+
+    pub fn undated(&self, photo: PathBuf) {
+        if let Ok(mut undated) = self.undated.lock() {
+            undated.insert(photo);
+        }
+    }
+
+    pub fn undated_count(&self) -> usize {
+        self.undated.lock().map_or(0, |undated| undated.len())
     }
 
     pub fn errors(&self) -> Vec<String> {

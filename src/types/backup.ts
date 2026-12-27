@@ -46,11 +46,17 @@ export type BatchRenameConfiguration = {
   position: 'prefix' | 'suffix';
 };
 
+/** One archive with the whole folder or one for each file. */
+export type ArchiveScope = 'folder' | 'files';
+
 export type ArchiveConfiguration = {
   archiveName: string;
   password: string;
   encryptFileInfo: boolean;
   verifyArchive: boolean;
+  scope: ArchiveScope;
+  /** Decimal megabytes over which the archive is divided, null for an archive never divided. */
+  maxPartMb: number | null;
 };
 
 export type CryptConfiguration = {
@@ -69,7 +75,8 @@ export type FileOperationConfigurations = {
   encrypt: CryptConfiguration | null;
 };
 
-export type StepId = 'folders' | 'schedule' | 'filtering' | 'operations' | 'destination';
+export type StepId =
+  'folders' | 'schedule' | 'filtering' | 'operations' | 'destination' | 'summary';
 
 /** Rule as the form edits it, always with a schedule to fill. */
 export type RuleForm = Omit<NewBackupRule, 'type' | 'enabled' | 'schedule'> & {
@@ -89,6 +96,8 @@ export type LastRun = {
   at: number;
   status: RunStatus;
   message: string | null;
+  /** Photos that kept their name because they have no dates. */
+  undated: number;
 };
 
 /** Never with its passwords. The next run is in Unix milliseconds. */

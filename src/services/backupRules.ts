@@ -1,4 +1,5 @@
 import type {
+  ArchiveScope,
   BackupRule,
   DuplicateResolution,
   FolderKind,
@@ -24,6 +25,7 @@ import { locale, messages } from '@/i18n';
 const endpoint = 'api/rules';
 const sectionCodes = new Set<SectionCode>(['scheduled', 'cloud', 'rtl']);
 const fileOperations = new Set<FileOperation>(['batchRename', 'archive', 'encrypt']);
+const archiveScopes = new Set<ArchiveScope>(['folder', 'files']);
 const filterStatuses = new Set<OriginFilterStatus>(['updated', 'created', 'size', 'name']);
 const filterActions = new Set<OriginFilterAction>(['include', 'exclude']);
 const syncModes = new Set<SyncMode>(['mirror', 'copy']);
@@ -78,6 +80,25 @@ export function extensionsValid(value: string): boolean {
     parts.length > 0 &&
     parts.length <= 32 &&
     parts.every((part) => /^\.[A-Za-z0-9]{1,16}$/.test(part))
+  );
+}
+
+/** The filter of a rule without others, which takes every file. */
+export const everyFile = (): OriginFilterRule => ({
+  id: 1,
+  action: 'include',
+  fileType: '*',
+  status: 'name',
+  operator: null,
+  value: '*',
+});
+
+export function takesEveryFile(filter: OriginFilterRule): boolean {
+  return (
+    filter.action === 'include' &&
+    filter.fileType.trim() === '*' &&
+    filter.status === 'name' &&
+    filter.value.trim() === '*'
   );
 }
 
@@ -174,7 +195,9 @@ function isFileOperationConfigurations(value: unknown): value is FileOperationCo
         typeof archive.archiveName === 'string' &&
         typeof archive.password === 'string' &&
         typeof archive.encryptFileInfo === 'boolean' &&
-        typeof archive.verifyArchive === 'boolean')) &&
+        typeof archive.verifyArchive === 'boolean' &&
+        archiveScopes.has(archive.scope as ArchiveScope) &&
+        (archive.maxPartMb === null || typeof archive.maxPartMb === 'number'))) &&
     (encrypt === null ||
       (isRecord(encrypt) &&
         (encrypt.lock === 'default' || encrypt.lock === 'rule') &&
@@ -242,7 +265,8 @@ function isLastRun(value: unknown): value is LastRun {
     isRecord(value) &&
     typeof value.at === 'number' &&
     runStatuses.has(value.status as RunStatus) &&
-    (value.message === null || typeof value.message === 'string')
+    (value.message === null || typeof value.message === 'string') &&
+    typeof value.undated === 'number'
   );
 }
 

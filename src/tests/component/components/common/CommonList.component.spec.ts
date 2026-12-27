@@ -19,7 +19,6 @@ it('renders one row per rule and a dash for the missing values', () => {
       addLabel: 'Add',
       emptyIcon: '/scheduled.svg',
       emptyTitle: 'Nothing here',
-      emptyDescription: 'Add a rule',
     },
   });
   expect(wrapper.get('h1').text()).toBe('Scheduled');
@@ -43,11 +42,10 @@ it('shows an empty placeholder without duplicating the page add button', async (
       addLabel: 'Add',
       emptyIcon: '/cloud.svg',
       emptyTitle: 'Nothing here',
-      emptyDescription: 'Add a rule',
     },
   });
   expect(wrapper.get('.empty_state h2').text()).toBe('Nothing here');
-  expect(wrapper.get('.empty_state p').text()).toBe('Add a rule');
+  expect(wrapper.find('.empty_state p').exists()).toBe(false);
   expect(wrapper.get('.empty_icon').attributes('src')).toBe('/cloud.svg');
   expect(wrapper.findAll('button')).toHaveLength(1);
   await wrapper.get('.add_button').trigger('click');
@@ -63,7 +61,6 @@ it('lets the page draw a cell and the actions of each row', () => {
       addLabel: 'Add',
       emptyIcon: '/icon.svg',
       emptyTitle: 'None',
-      emptyDescription: 'Add one',
       actionsLabel: 'Actions',
     },
     slots: {
