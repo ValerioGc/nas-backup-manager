@@ -32,7 +32,6 @@ it('reads the schedule once and tells how it stands', async () => {
   await power.load();
   expect(requestPowerSchedule).toHaveBeenCalledTimes(1);
   expect(power.state.value).toBe('ready');
-  expect(power.manualStart.value).toBe(true);
   expect(power.ranges.value[0]).toEqual([{ from: 1380, to: 1440 }]);
 });
 
@@ -51,5 +50,4 @@ it('says when the schedule is unreadable or never switches the NAS off', async (
   const alwaysOn = usePowerSchedule();
   await alwaysOn.load();
   expect(alwaysOn.state.value).toBe('alwaysOn');
-  expect(alwaysOn.manualStart.value).toBe(false);
 });

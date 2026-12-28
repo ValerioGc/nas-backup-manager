@@ -745,6 +745,59 @@ fn requires_the_folders_of_each_backup_type_apart_from_each_other() {
 }
 
 #[tokio::test]
+async fn checks_rules_without_saving_them() {
+    let root = Scratch::new("check");
+    std::fs::create_dir_all(root.path().join("Photos")).expect("origin");
+    std::fs::create_dir_all(root.path().join("Backup")).expect("disk");
+    let state = state_with(root.path(), None).await;
+    let archived = BackupRule {
+        operations: vec![FileOperation::Archive],
+        operation_configurations: FileOperationConfigurations {
+            archive: Some(ArchiveConfiguration {
+                password: String::new(),
+                ..archive()
+            }),
+            ..FileOperationConfigurations::default()
+        },
+        ..scheduled_rule("archived")
+    };
+    let elsewhere = BackupRule {
+        folders: RuleFolders {
+            origin: Some("/Gone".to_owned()),
+            destination: Some("/Missing/photos".to_owned()),
+            cloud: None,
+        },
+        ..scheduled_rule("elsewhere")
+    };
+    let nameless = BackupRule {
+        name: " ".to_owned(),
+        ..scheduled_rule("nameless")
+    };
+    let cloud = cloud_rule("cloud", "Backup");
+    let Json(checks) = check_rules(
+        State(state.clone()),
+        Json(vec![archived, elsewhere, nameless, cloud]),
+    )
+    .await
+    .expect("checked");
+    let check = |valid, origin, destination| RuleCheck {
+        valid,
+        origin,
+        destination,
+    };
+    assert_eq!(
+        checks,
+        [
+            check(true, true, true),
+            check(true, false, false),
+            check(false, true, true),
+            check(true, true, true),
+        ]
+    );
+    assert!(listed(&state).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_cloud_folder_belongs_to_one_rule() {
     let state = state().await;
     let create = |rule| create_rule(State(state.clone()), Json(rule));

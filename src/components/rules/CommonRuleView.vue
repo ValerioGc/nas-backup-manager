@@ -230,7 +230,6 @@ function saveRule() {
           v-model:schedule="form.schedule"
           :ranges="power.ranges.value"
           :power="power.state.value"
-          :manual-start="power.manualStart.value"
           :off-days="offDays"
         />
       </template>

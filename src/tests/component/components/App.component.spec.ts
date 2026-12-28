@@ -16,6 +16,9 @@ import {
 import { openNasApp } from '@/services/nasShell';
 import type { ListedRule, SectionCode } from '@/types/backup';
 import { answerCloudDisks, answerPickers, chooseFolders } from '@/tests/component/helpers/folders';
+import { stubDialog } from '@/tests/component/helpers/dialog';
+import { backupRule } from '@/tests/component/helpers/rules';
+import { exportedRules } from '@/services/ruleTransfer';
 import { answerPowerSchedule, chooseSchedule } from '@/tests/component/helpers/schedule';
 
 const icons: Record<SectionCode, string> = {
@@ -419,4 +422,48 @@ it('reads the list again while a rule runs and the page is in view', async () =>
   await vi.advanceTimersByTimeAsync(9000);
   expect(vi.mocked(fetchBackupRules).mock.calls).toHaveLength(settled);
   vi.useRealTimers();
+});
+
+it('exports the rules of every section and opens the recap of a file', async () => {
+  stubDialog();
+  URL.createObjectURL = vi.fn(() => 'blob:rules');
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  vi.mocked(fetchBackupRules).mockResolvedValueOnce([]);
+  wrapper = mount(App);
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rules_export"]').attributes('disabled')).toBeDefined();
+
+  const input = wrapper.get<HTMLInputElement>('[data-testid="rules_import_file"]');
+  const choose = async (file: File) => {
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+    Object.defineProperty(input.element, 'value', { value: '', writable: true });
+    await input.trigger('change');
+    await flushPromises();
+    await flushPromises();
+  };
+  await choose(new File(['nothing'], 'rules.json'));
+  expect(wrapper.get('.action_error').text()).toBe(messages.en.transfer.notRules);
+  await choose(new File([new Uint8Array(1024 * 1024 + 1)], 'rules.json'));
+  expect(wrapper.get('.action_error').text()).toBe(messages.en.transfer.tooLarge);
+
+  await choose(new File([exportedRules([backupRule()])], 'rules.json'));
+  expect(wrapper.find('.action_error').exists()).toBe(false);
+  expect(wrapper.get('dialog h2').text()).toBe(messages.en.transfer.title);
+  await wrapper.get('dialog [aria-label="Close"]').trigger('click');
+  expect(wrapper.find('dialog').exists()).toBe(false);
+
+  vi.mocked(fetchBackupRules).mockResolvedValueOnce([
+    {
+      ...backupRule({ type: 'rtl', schedule: null }),
+      lastRun: null,
+      nextRunAt: null,
+      running: false,
+    },
+  ]);
+  wrapper.unmount();
+  wrapper = mount(App);
+  await flushPromises();
+  await wrapper.get('[data-testid="rules_export"]').trigger('click');
+  expect(URL.createObjectURL).toHaveBeenCalledOnce();
 });

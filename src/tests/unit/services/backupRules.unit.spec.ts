@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   changeRulePassword,
+  checkBackupRules,
   deleteBackupRule,
   hasOwnKey,
   extensionsValid,
@@ -17,6 +18,7 @@ import {
   cloudTarget,
   isRealTime,
 } from '@/services/backupRules';
+import { backupRule } from '@/tests/component/helpers/rules';
 import type { BackupRule, ListedRule, OriginFilterRule, RuleSchedule } from '@/types/backup';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -341,4 +343,17 @@ it('tells whether a rule encrypts with a key of its own', () => {
   expect(hasOwnKey(encrypting({ lock: 'default', key: null }))).toBe(false);
   expect(hasOwnKey(encrypting({ lock: 'rule', key: null }))).toBe(false);
   expect(hasOwnKey(encrypting({ lock: 'rule', key: 'bkey' }))).toBe(true);
+});
+
+it('checks rules on the NAS and refuses an answer that does not match them', async () => {
+  const answer = [{ valid: true, origin: false, destination: true }];
+  const fetcher = vi.fn(async () => new Response(JSON.stringify(answer)));
+  vi.stubGlobal('fetch', fetcher);
+  expect(await checkBackupRules([backupRule()])).toEqual(answer);
+  expect(fetcher).toHaveBeenCalledWith(
+    'api/rules/check',
+    expect.objectContaining({ method: 'POST' }),
+  );
+  await expect(checkBackupRules([])).rejects.toThrow();
+  vi.unstubAllGlobals();
 });

@@ -7,11 +7,14 @@ import { useCloudDisks } from '@/composables/useCloudDisks';
 import { useNasLauncherContext } from '@/composables/useNasLauncherContext';
 import { saveBackupRule } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
+import { MAX_FILE_BYTES, readRulesFile, saveRulesFile } from '@/services/ruleTransfer';
 import type { BackupRule, ListedRule, SectionCode } from '@/types/backup';
+import type { ImportCandidate } from '@/types/transfer';
 
 import LoadError from '@/components/common/LoadError.vue';
 import CloudDiskNotice from '@/components/cloud/CloudDiskNotice.vue';
 import CommonRuleView from '@/components/rules/CommonRuleView.vue';
+import ImportRulesDialog from '@/components/rules/ImportRulesDialog.vue';
 import RuleList from '@/components/rules/RuleList.vue';
 import cloudIcon from '@/assets/icons/cloud.svg?url';
 import realtimeIcon from '@/assets/icons/realtime.svg?url';
@@ -98,6 +101,26 @@ function discardRule() {
   closeRule(section);
 }
 
+const allRules = computed(() => Object.values(bySection).flat());
+const importing = ref<ImportCandidate[] | null>(null);
+
+async function openRulesFile(file: File) {
+  actionError.value = null;
+  try {
+    if (file.size > MAX_FILE_BYTES) {
+      throw new Error(t.value.transfer.tooLarge);
+    }
+    importing.value = readRulesFile(await file.text());
+  } catch (error) {
+    actionError.value = errorMessage(error, t.value.errors.action);
+  }
+}
+
+async function rulesImported() {
+  importing.value = null;
+  await load(true);
+}
+
 async function saveRule(rule: BackupRule) {
   if (saving.value) {
     return;
@@ -161,7 +184,10 @@ async function saveRule(rule: BackupRule) {
       :action-error="actionError"
       :empty-icon="sectionIcons[sectionCode]"
       :can-add="!inCloud || Boolean(cloudDisks?.length)"
+      :can-export="allRules.length > 0"
       @add="openRule(null)"
+      @import="openRulesFile"
+      @export="saveRulesFile(allRules)"
       @edit="openRule"
       @run="runOrStop"
       @switch="setEnabled"
@@ -172,6 +198,14 @@ async function saveRule(rule: BackupRule) {
       </template>
     </RuleList>
   </NasAppLayout>
+
+  <ImportRulesDialog
+    v-if="importing"
+    :rules="importing"
+    :existing="allRules"
+    @close="importing = null"
+    @imported="rulesImported"
+  />
 
   <NasConfirmDialog
     v-if="pendingLeave"

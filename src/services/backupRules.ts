@@ -7,7 +7,6 @@ import type {
   FileOperationConfigurations,
   LastRun,
   ListedRule,
-  NewBackupRule,
   OriginFilterAction,
   OriginFilterOperator,
   OriginFilterRule,
@@ -19,8 +18,10 @@ import type {
   SectionCode,
   SyncMode,
 } from '@/types/backup';
+import type { RuleCheck } from '@/types/transfer';
 import { minuteOf } from '@valeriogc/nas-base-app';
 import { locale, messages } from '@/i18n';
+import { reach } from '@/services/reach';
 
 const endpoint = 'api/rules';
 const sectionCodes = new Set<SectionCode>(['scheduled', 'cloud', 'rtl']);
@@ -215,7 +216,7 @@ function isRuleFolders(value: unknown): value is RuleFolders {
   );
 }
 
-function isBackupRule(value: unknown): value is BackupRule {
+export function isBackupRule(value: unknown): value is BackupRule {
   if (
     !isRecord(value) ||
     typeof value.id !== 'string' ||
@@ -284,7 +285,7 @@ function isListedRule(value: unknown): value is ListedRule {
 }
 
 async function send(path: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(path, init);
+  const response = await reach(path, init);
   const payload = await responseBody(response);
   if (!response.ok) {
     throw isRecord(payload) && typeof payload.error === 'string'
@@ -310,8 +311,9 @@ export async function fetchBackupRules(): Promise<ListedRule[]> {
   return payload;
 }
 
-export async function saveBackupRule(rule: BackupRule, existing = false): Promise<BackupRule> {
-  const body: NewBackupRule & Pick<BackupRule, 'id' | 'createdAt'> = {
+/** Only what is saved of a rule, without the state a listed one carries. */
+export function ruleBody(rule: BackupRule): BackupRule {
+  return {
     id: rule.id,
     type: rule.type,
     name: rule.name.trim(),
@@ -337,13 +339,35 @@ export async function saveBackupRule(rule: BackupRule, existing = false): Promis
     duplicateResolution: rule.duplicateResolution,
     verifyArchivedFiles: rule.verifyArchivedFiles,
   };
+}
+
+export async function saveBackupRule(rule: BackupRule, existing = false): Promise<BackupRule> {
   const payload = await send(
     existing ? `${endpoint}/${encodeURIComponent(rule.id)}` : endpoint,
-    json(existing ? 'PUT' : 'POST', body),
+    json(existing ? 'PUT' : 'POST', ruleBody(rule)),
   );
 
   if (!isBackupRule(payload)) {
     throw failure('invalidRule');
+  }
+
+  return payload;
+}
+
+function isRuleCheck(value: unknown): value is RuleCheck {
+  return (
+    isRecord(value) &&
+    (['valid', 'origin', 'destination'] as const).every(
+      (field) => typeof value[field] === 'boolean',
+    )
+  );
+}
+
+/** Whether the NAS accepts each rule and holds its folders, without saving anything. */
+export async function checkBackupRules(rules: BackupRule[]): Promise<RuleCheck[]> {
+  const payload = await send(`${endpoint}/check`, json('POST', rules.map(ruleBody)));
+  if (!Array.isArray(payload) || payload.length !== rules.length || !payload.every(isRuleCheck)) {
+    throw failure('invalidList');
   }
 
   return payload;

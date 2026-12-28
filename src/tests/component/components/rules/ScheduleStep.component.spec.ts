@@ -17,12 +17,7 @@ const nightly = offRanges({
   ],
 });
 
-function mountStep(
-  schedule: RuleSchedule,
-  power: PowerState = 'ready',
-  offDays: number[] = [],
-  manualStart = false,
-) {
+function mountStep(schedule: RuleSchedule, power: PowerState = 'ready', offDays: number[] = []) {
   setLocale('en');
   const wrapper: VueWrapper = mount(ScheduleStep, {
     props: {
@@ -30,7 +25,6 @@ function mountStep(
       'onUpdate:schedule': (value: RuleSchedule) => wrapper.setProps({ schedule: value }),
       ranges: nightly,
       power,
-      manualStart,
       offDays,
     },
   });
@@ -110,8 +104,9 @@ it.each<[PowerState, string]>([
   expect(byTestId(wrapper, 'power_week').exists()).toBe(false);
 });
 
-it('explains a shutdown that only a person can end', () => {
-  const wrapper = mountStep(daily, 'ready', [], true);
+it('shows the week without assuming how the NAS is turned on again', () => {
+  const wrapper = mountStep(daily, 'ready');
 
-  expect(wrapper.text()).toContain(messages.en.schedule.manualStart);
+  expect(byTestId(wrapper, 'power_week').exists()).toBe(true);
+  expect(wrapper.text()).not.toContain('manual');
 });

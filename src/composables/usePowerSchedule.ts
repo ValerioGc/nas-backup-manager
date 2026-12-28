@@ -27,10 +27,6 @@ export function usePowerSchedule() {
     return ranges.value.some((day) => day.length > 0) ? 'ready' : 'alwaysOn';
   });
 
-  const manualStart = computed(
-    () => state.value === 'ready' && !schedule.value?.rules.some((rule) => rule.action === 'start'),
-  );
-
   async function load() {
     if (loading.value || loaded.value) {
       return;
@@ -43,5 +39,5 @@ export function usePowerSchedule() {
     loading.value = false;
   }
 
-  return { ranges, state, manualStart, load };
+  return { ranges, state, load };
 }

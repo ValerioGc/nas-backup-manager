@@ -10,6 +10,8 @@ import RuleRunStatus from '@/components/rules/RuleRunStatus.vue';
 import { hasOwnKey, isRealTime } from '@/services/backupRules';
 import type { ListColumn, ListedRule, SectionCode } from '@/types/backup';
 
+import exportIcon from '@/assets/icons/export.svg?url';
+import importIcon from '@/assets/icons/import.svg?url';
 import editIcon from '@/assets/icons/edit.svg?url';
 import playIcon from '@/assets/icons/play.svg?url';
 import stopIcon from '@/assets/icons/stop.svg?url';
@@ -22,10 +24,13 @@ const props = defineProps<{
   actionError: string | null;
   emptyIcon: string;
   canAdd: boolean;
+  canExport: boolean;
 }>();
 
 const emit = defineEmits<{
   add: [];
+  import: [file: File];
+  export: [];
   edit: [rule: ListedRule];
   run: [rule: ListedRule];
   switch: [rule: ListedRule, enabled: boolean];
@@ -34,6 +39,7 @@ const emit = defineEmits<{
 
 const { locale, t } = useI18n();
 const dateTime = useDateTime();
+const fileInput = ref<HTMLInputElement | null>(null);
 const pendingDelete = ref<ListedRule | null>(null);
 
 const columns = computed<ListColumn[]>(() => [
@@ -71,6 +77,16 @@ const busy = (rule: ListedRule) => props.acting.includes(rule.id);
 const runLabel = (rule: ListedRule) =>
   named(rule.running ? t.value.ruleActions.stop : t.value.ruleActions.run, rule);
 
+function chooseFile() {
+  const input = fileInput.value;
+  const file = input?.files?.[0];
+  if (input && file) {
+    // The same file can be chosen again.
+    input.value = '';
+    emit('import', file);
+  }
+}
+
 function confirmDelete(keyPassword = '') {
   const rule = pendingDelete.value;
   pendingDelete.value = null;
@@ -93,6 +109,37 @@ function confirmDelete(keyPassword = '') {
     :can-add="canAdd"
     @add="emit('add')"
   >
+    <template #tools>
+      <input
+        ref="fileInput"
+        type="file"
+        hidden
+        :aria-label="t.transfer.import"
+        accept=".json,application/json"
+        data-testid="rules_import_file"
+        @change="chooseFile"
+      />
+      <button
+        type="button"
+        class="app_button transfer_button"
+        data-testid="rules_import"
+        @click="fileInput?.click()"
+      >
+        <img class="app_icon" :src="importIcon" alt="" aria-hidden="true" />
+        {{ t.transfer.import }}
+      </button>
+      <button
+        type="button"
+        class="app_button transfer_button"
+        :disabled="!canExport"
+        data-testid="rules_export"
+        @click="emit('export')"
+      >
+        <img class="app_icon" :src="exportIcon" alt="" aria-hidden="true" />
+        {{ t.transfer.export }}
+      </button>
+    </template>
+
     <template v-if="$slots.notice || actionError" #notice>
       <slot name="notice" />
       <p v-if="actionError" class="app_error alert_error action_error" role="alert">
@@ -197,6 +244,10 @@ function confirmDelete(keyPassword = '') {
 .action_error {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.transfer_button {
+  --app-icon-size: 16px;
 }
 
 .rule_actions {

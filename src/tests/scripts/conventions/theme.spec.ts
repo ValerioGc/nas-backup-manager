@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const ROOT = resolve(__dirname, '../../../..');
 
 describe('the theme of the shell', () => {
-  it('keeps the dark palette in the build, which the sources only set at runtime', () => {
+  it('keeps the dark palette and the glass effect in the build, set only at runtime', () => {
     const config = readFileSync(resolve(ROOT, 'vite.config.common.ts'), 'utf8');
     const styles = readFileSync(resolve(ROOT, 'src/styles/main.scss'), 'utf8');
     const palette = readFileSync(
@@ -15,6 +15,6 @@ describe('the theme of the shell', () => {
 
     expect(styles).toContain("@use '@valeriogc/nas-base-app/styles/_nas-theme.scss';");
     expect(palette).toContain(":root[data-theme='dark']");
-    expect(config).toMatch(/greedy:\s*\[\/data-theme\/\]/);
+    expect(config).toMatch(/greedy:\s*\[\/data-theme\/, \/data-nas-glass\/\]/);
   });
 });

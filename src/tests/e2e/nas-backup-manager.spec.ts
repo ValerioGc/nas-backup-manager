@@ -295,6 +295,32 @@ test('turns a rule off, edits its name and removes it', async ({ page }) => {
   expect(listed.some((item: { id: string }) => item.id === 'edit')).toBe(false);
 });
 
+test('exports the rules and imports them as new ones after the recap', async ({ page }) => {
+  seed('transfer', { 'a.txt': 'a' });
+  const created = await page.request.post('/api/rules', { data: rule('transfer', 'Shared') });
+  expect(created.status(), await created.text()).toBe(201);
+
+  await page.goto('/');
+  const waiting = page.waitForEvent('download');
+  await page.getByTestId('rules_export').click();
+  const download = await waiting;
+  expect(download.suggestedFilename()).toMatch(/^nas-backup-rules-.*\.json$/);
+  const file = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  file.rules = file.rules.filter((item: { name: string }) => item.name === 'Shared');
+
+  await page.getByTestId('rules_import_file').setInputFiles({
+    name: 'rules.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(file)),
+  });
+  const recap = page.getByRole('dialog', { name: 'Importa regole' });
+  await expect(recap.getByTestId('import_rule_0')).toContainText('Shared');
+  await expect(recap).toContainText('Esiste già una regola con questo nome.');
+  await recap.getByRole('button', { name: 'Importa 1 regola' }).click();
+  await expect(recap).toHaveCount(0);
+  await expect(page.getByRole('row', { name: /Shared/ })).toHaveCount(2);
+});
+
 test('in the dark theme of the launcher every icon is drawn light', async ({ page }) => {
   await page.route('**/backup-shell', (route) =>
     route.fulfill({

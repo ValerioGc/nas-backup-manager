@@ -26,6 +26,7 @@ use std::{
     collections::{hash_map::DefaultHasher, HashMap},
     hash::{Hash, Hasher},
     path::{Component, Path},
+    sync::Arc,
 };
 
 const MAX_NAME: usize = 80;
@@ -480,6 +481,48 @@ pub async fn create_rule(
     save(&state.database, &state.secret_cipher, &rule, Records::Keep).await?;
     state.runner.rules_changed(Some(&rule.id)).await;
     Ok((StatusCode::CREATED, Json(without_passwords(rule))))
+}
+
+/// What a rule about to be imported finds on this NAS.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct RuleCheck {
+    pub valid: bool,
+    pub origin: bool,
+    /// The disk only, since a run creates the folder.
+    pub destination: bool,
+}
+
+/// Checks rules without saving them. Their passwords are not asked for.
+pub async fn check_rules(
+    State(state): State<AppState>,
+    Json(rules): Json<Vec<BackupRule>>,
+) -> Result<Json<Vec<RuleCheck>>, ApiError> {
+    let runner = Arc::clone(&state.runner);
+    tokio::task::spawn_blocking(move || {
+        let storage = runner.storage();
+        let found = |path: Option<&str>| {
+            path.is_none_or(|path| {
+                storage
+                    .as_ref()
+                    .is_ok_and(|storage| storage.resolve(path, false).is_ok())
+            })
+        };
+        rules
+            .into_iter()
+            .map(|rule| RuleCheck {
+                origin: found(rule.folders.origin.as_deref()),
+                destination: found(rule.folders.destination.as_deref().and_then(disk_of)),
+                valid: normalized(rule).is_ok_and(|rule| validate_rule(&rule).is_ok()),
+            })
+            .collect()
+    })
+    .await
+    .map(Json)
+    .map_err(ApiError::internal)
+}
+
+fn disk_of(path: &str) -> Option<&str> {
+    path.split('/').find(|part| !part.is_empty())
 }
 
 pub async fn update_rule(

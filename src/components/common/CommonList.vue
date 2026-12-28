@@ -27,16 +27,19 @@ const emit = defineEmits<{ add: [] }>();
     <header class="list_header">
       <h1>{{ title }}</h1>
 
-      <button
-        v-if="canAdd"
-        type="button"
-        class="add_button app_button app_button--primary"
-        data-testid="rule_add"
-        @click="emit('add')"
-      >
-        <img class="app_icon" :src="addIcon" alt="" aria-hidden="true" />
-        {{ addLabel }}
-      </button>
+      <div class="list_tools">
+        <slot name="tools"></slot>
+        <button
+          v-if="canAdd"
+          type="button"
+          class="add_button app_button app_button--primary"
+          data-testid="rule_add"
+          @click="emit('add')"
+        >
+          <img class="app_icon" :src="addIcon" alt="" aria-hidden="true" />
+          {{ addLabel }}
+        </button>
+      </div>
     </header>
 
     <div v-if="$slots.notice" class="list_notice">
@@ -80,6 +83,7 @@ const emit = defineEmits<{ add: [] }>();
 
 .list_header {
   @extend %fx_between;
+  flex-wrap: wrap;
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -91,6 +95,12 @@ h1 {
 
 .list_notice {
   margin-bottom: 24px;
+}
+
+.list_tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .add_button {

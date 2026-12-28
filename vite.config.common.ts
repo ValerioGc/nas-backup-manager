@@ -116,7 +116,7 @@ export function frontendConfig(
                       // Last run state classes built at runtime.
                       /^run_icon--/,
                     ],
-                    greedy: [/data-theme/],
+                    greedy: [/data-theme/, /data-nas-glass/],
                   },
                   defaultExtractor: (content) =>
                     content

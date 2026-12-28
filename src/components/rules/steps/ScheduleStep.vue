@@ -16,7 +16,6 @@ import type { PowerState } from '@/types/nas';
 const props = defineProps<{
   ranges: MinuteRange[][];
   power: PowerState;
-  manualStart: boolean;
   offDays: number[];
 }>();
 const schedule = defineModel<RuleSchedule>('schedule', { required: true });
@@ -214,7 +213,6 @@ function selected(event: Event) {
           <span class="power_key power_key--on"></span>{{ t.schedule.on }}
           <span class="power_key power_key--off"></span>{{ t.schedule.off }}
         </p>
-        <p v-if="manualStart" class="schedule_note" role="note">{{ t.schedule.manualStart }}</p>
       </template>
     </fieldset>
 
