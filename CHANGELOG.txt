@@ -2,6 +2,12 @@
 
 All notable changes to nas-backup-manager are documented in this file.
 
+## [0.9.10]
+
+### Fixed
+
+- Adjust permissions handling in trash functionality and tests.
+
 ## [0.9.9]
 
 ### Changed
