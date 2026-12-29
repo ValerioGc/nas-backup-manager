@@ -5,7 +5,6 @@ use crate::files::sync::free_name;
 use std::{
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -85,8 +84,8 @@ fn prepare(trash: &Path, target: &Path) -> io::Result<()> {
             }
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {
+                // The group comes from the disk, the service may not set the setgid bit itself.
                 fs::create_dir(&folder)?;
-                fs::set_permissions(&folder, fs::Permissions::from_mode(0o2770))?;
             }
             Err(error) => return Err(error),
         }

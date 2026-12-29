@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 fn scratch(name: &str) -> PathBuf {
     let folder = crate::test_support::unique_temp(&format!("trash-{name}"));
@@ -9,6 +10,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn a_removed_copy_goes_to_the_trash_of_its_disk_keeping_every_version() {
     let disk = scratch("versions");
+    fs::set_permissions(&disk, fs::Permissions::from_mode(0o2770)).unwrap();
     let trash = Trash::new(disk.clone());
     let copy = disk.join("Backup/2026/a.txt");
     fs::write(&copy, "first").unwrap();
@@ -23,8 +25,8 @@ fn a_removed_copy_goes_to_the_trash_of_its_disk_keeping_every_version() {
             .unwrap()
             .permissions()
             .mode()
-            & 0o7777,
-        0o2770
+            & 0o2000,
+        0o2000
     );
     fs::write(&copy, "second").unwrap();
     trash.discard(&copy).unwrap();
