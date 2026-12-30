@@ -7,13 +7,14 @@ import { useCloudDisks } from '@/composables/useCloudDisks';
 import { useNasLauncherContext } from '@/composables/useNasLauncherContext';
 import { saveBackupRule } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
-import { MAX_FILE_BYTES, readRulesFile, saveRulesFile } from '@/services/ruleTransfer';
+import { MAX_FILE_BYTES, readRulesFile } from '@/services/ruleTransfer';
 import type { BackupRule, ListedRule, SectionCode } from '@/types/backup';
 import type { ImportCandidate } from '@/types/transfer';
 
 import LoadError from '@/components/common/LoadError.vue';
 import CloudDiskNotice from '@/components/cloud/CloudDiskNotice.vue';
 import CommonRuleView from '@/components/rules/CommonRuleView.vue';
+import ExportRulesDialog from '@/components/rules/ExportRulesDialog.vue';
 import ImportRulesDialog from '@/components/rules/ImportRulesDialog.vue';
 import RuleList from '@/components/rules/RuleList.vue';
 import cloudIcon from '@/assets/icons/cloud.svg?url';
@@ -102,6 +103,7 @@ function discardRule() {
 }
 
 const allRules = computed(() => Object.values(bySection).flat());
+const exporting = ref(false);
 const importing = ref<ImportCandidate[] | null>(null);
 
 async function openRulesFile(file: File) {
@@ -187,7 +189,7 @@ async function saveRule(rule: BackupRule) {
       :can-export="allRules.length > 0"
       @add="openRule(null)"
       @import="openRulesFile"
-      @export="saveRulesFile(allRules)"
+      @export="exporting = true"
       @edit="openRule"
       @run="runOrStop"
       @switch="setEnabled"
@@ -199,6 +201,7 @@ async function saveRule(rule: BackupRule) {
     </RuleList>
   </NasAppLayout>
 
+  <ExportRulesDialog v-if="exporting" :rules="allRules" @close="exporting = false" />
   <ImportRulesDialog
     v-if="importing"
     :rules="importing"

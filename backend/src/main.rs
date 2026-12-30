@@ -276,6 +276,10 @@ fn router(state: AppState) -> Router {
         .route("/api/volumes", get(volumes))
         .route("/api/encryption", get(encryption))
         .route("/api/cloud", get(cloud_disks))
+        .route(
+            "/internal/config",
+            get(rules::transfer::export_rules).post(rules::transfer::import_rules),
+        )
         .fallback(get(static_file))
         .with_state(state)
 }

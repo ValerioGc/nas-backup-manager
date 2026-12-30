@@ -116,7 +116,7 @@ it('leaves out a rule with an error and keeps the one the NAS refuses with its r
   await mounted.get('form').trigger('submit');
   await flushPromises();
   expect(mounted.emitted('imported')).toBeUndefined();
-  expect(mounted.findAll('[data-testid^="import_rule_"]')).toHaveLength(2);
+  expect(mounted.findAll('.choice_list > li')).toHaveLength(2);
   expect(mounted.get('[data-testid="import_rule_1"]').text()).toContain('Errore. Refused');
   expect(submit(mounted).element.disabled).toBe(true);
   await mounted.get('[aria-label="Chiudi"]').trigger('click');
@@ -130,4 +130,42 @@ it('says when the check fails and closes without adding anything', async () => {
   expect(submit(mounted).element.disabled).toBe(true);
   await mounted.get('[aria-label="Chiudi"]').trigger('click');
   expect(mounted.emitted('close')).toHaveLength(1);
+});
+
+it('adds only the chosen rules, with the state they have in the file', async () => {
+  const mounted = await open([backupRule({ enabled: false }), archivedRule({ name: 'Archive' })]);
+  expect(mounted.get('[data-testid="import_rule_0"]').text()).toContain('Disattivata');
+  expect(mounted.get('[data-testid="import_rule_1"]').text()).toContain('Attiva');
+
+  // The password is asked only of a chosen rule.
+  await mounted.get('[data-testid="import_rule_choice_1"]').setValue(false);
+  expect(mounted.find('#import-password-1').exists()).toBe(false);
+  expect(submit(mounted).text()).toBe('Importa 1 regola');
+  await mounted.get('form').trigger('submit');
+  await flushPromises();
+  expect(vi.mocked(saveBackupRule).mock.calls.map(([rule]) => [rule.name, rule.enabled])).toEqual([
+    ['Photos', false],
+  ]);
+  expect(mounted.emitted('imported')).toHaveLength(1);
+});
+
+it('frees a rule from the conflict with another one left out', async () => {
+  const cloud = (name: string) =>
+    other({
+      name,
+      type: 'cloud',
+      folders: { origin: '/disk/a', destination: null, cloud: '/c-1/Photos' },
+    });
+  const mounted = await open([cloud('A'), cloud('B')]);
+  const second = () =>
+    mounted.get<HTMLInputElement>('[data-testid="import_rule_choice_1"]').element;
+  expect(second().disabled).toBe(true);
+  await mounted.get('[data-testid="import_rule_choice_0"]').setValue(false);
+  expect(second().disabled).toBe(false);
+
+  const all = mounted.get<HTMLInputElement>('[data-testid="import_rule_all"]');
+  await all.setValue(true);
+  expect(second().disabled).toBe(true);
+  await all.setValue(false);
+  expect(submit(mounted).element.disabled).toBe(true);
 });

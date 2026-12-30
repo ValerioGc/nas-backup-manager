@@ -52,6 +52,9 @@ const columns = computed<ListColumn[]>(() => [
 ]);
 
 function nextRun(rule: ListedRule): string {
+  if (rule.missingPassword) {
+    return t.value.missingPassword;
+  }
   if (!rule.enabled) {
     return t.value.ruleOff;
   }
@@ -155,7 +158,7 @@ function confirmDelete(keyPassword = '') {
           :name="`rule_enabled_${rule.id}`"
           :checked="rule.enabled"
           :aria-checked="rule.enabled"
-          :disabled="busy(rule)"
+          :disabled="busy(rule) || rule.missingPassword"
           :aria-label="named(t.ruleActions.enable, rule)"
           :data-testid="`rule_enabled_${rule.id}`"
           @change="emit('switch', rule, ($event.target as HTMLInputElement).checked)"
@@ -183,7 +186,7 @@ function confirmDelete(keyPassword = '') {
         <button
           type="button"
           class="app_button app_button--icon"
-          :disabled="busy(rule)"
+          :disabled="busy(rule) || rule.missingPassword"
           :aria-label="runLabel(rule)"
           :title="runLabel(rule)"
           :data-testid="`rule_run_${rule.id}`"

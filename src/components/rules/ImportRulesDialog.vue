@@ -1,17 +1,17 @@
 <script setup lang="ts">
 
 import { computed, onMounted, reactive, ref } from 'vue';
-import { describeSchedule } from '@valeriogc/nas-base-app';
 import { useI18n } from '@/i18n';
 import { usePowerSchedule } from '@/composables/usePowerSchedule';
 import { checkBackupRules, readEncryptionReady, saveBackupRule } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
-import { checkedRules, refused, withPassword } from '@/services/ruleTransfer';
+import { checkedRules, describeRule, refused, withPassword } from '@/services/ruleTransfer';
 import { fetchCloudDisks } from '@/services/volumes';
 import type { BackupRule } from '@/types/backup';
-import type { ImportCandidate } from '@/types/transfer';
+import type { ImportCandidate, ImportContext } from '@/types/transfer';
 
 import OperationModal from '@/components/rules/steps/modals/OperationModal.vue';
+import RuleChoice from '@/components/rules/RuleChoice.vue';
 import PasswordInput from '@/components/rules/steps/modals/PasswordInput.vue';
 
 /** The rules of a file with what was found about them, before they are added to the others. */
@@ -20,14 +20,17 @@ const emit = defineEmits<{ close: []; imported: [] }>();
 
 const MIN_KEY_PASSWORD = 14;
 
-const { locale, t } = useI18n();
+const { t } = useI18n();
 const power = usePowerSchedule();
-const items = ref<ImportCandidate[]>([]);
+const context = ref<ImportContext | null>(null);
+const chosen = ref(props.rules.map((item) => item.key));
+/** The rules added so far, and the reasons of those the NAS refused, by key. */
+const added = ref<number[]>([]);
+const failures = reactive<Record<number, string>>({});
 const passwords = reactive<Record<number, string>>({});
 const checking = ref(true);
 const saving = ref(false);
 const error = ref('');
-let added = false;
 
 onMounted(async () => {
   try {
@@ -38,13 +41,13 @@ onMounted(async () => {
       readEncryptionReady(),
       power.load(),
     ]);
-    items.value = checkedRules(props.rules, {
+    context.value = {
       existing: props.existing,
       checks,
       offRanges: power.ranges.value,
       cloudDisks: cloudDisks.map((disk) => disk.id),
       encryptionReady,
-    });
+    };
   } catch (cause) {
     error.value = errorMessage(cause, t.value.errors.action);
   } finally {
@@ -52,7 +55,28 @@ onMounted(async () => {
   }
 });
 
-const accepted = computed(() => items.value.filter((item) => !refused(item)));
+const items = computed(() =>
+  context.value
+    ? checkedRules(props.rules, context.value, chosen.value)
+        .filter((item) => !added.value.includes(item.key))
+        .map((item): ImportCandidate => {
+          const text = failures[item.key];
+          return text === undefined ? item : { ...item, issues: [{ level: 'error', text }] };
+        })
+    : [],
+);
+const choices = computed(() =>
+  items.value.map((item) => ({
+    key: item.key,
+    name: item.name,
+    detail: item.rule ? describeRule(item.rule) : '',
+    disabled: refused(item),
+    item,
+  })),
+);
+const accepted = computed(() =>
+  items.value.filter((item) => !refused(item) && chosen.value.includes(item.key)),
+);
 
 function complete(item: ImportCandidate) {
   const length = (passwords[item.key] ?? '').length;
@@ -68,37 +92,24 @@ const importLabel = computed(() =>
     : t.value.transfer.confirm.replace('{count}', String(accepted.value.length)),
 );
 
-function detail({ rule }: ImportCandidate) {
-  if (!rule) {
-    return '';
-  }
-  const schedule = rule.schedule
-    ? describeSchedule(rule.schedule, locale.value, t.value.scheduleSummary)
-    : t.value.realTime;
-  return rule.type === 'rtl' ? schedule : `${t.value.sections[rule.type]} · ${schedule}`;
-}
-
 /** The rules added leave the list, the refused ones stay with their reason. */
 async function importRules() {
   saving.value = true;
-  const left = items.value.filter(refused);
+  let failed = false;
   for (const item of accepted.value) {
     if (!item.rule) {
       continue;
     }
     try {
       await saveBackupRule(withPassword(item.rule, passwords[item.key] ?? ''));
-      added = true;
+      added.value.push(item.key);
     } catch (cause) {
-      const text = errorMessage(cause, t.value.errors.saveRule);
-      left.push({ ...item, issues: [{ level: 'error', text }] });
+      failures[item.key] = errorMessage(cause, t.value.errors.saveRule);
+      failed = true;
     }
   }
-  const failed = left.length > items.value.length - accepted.value.length;
   saving.value = false;
-  if (failed) {
-    items.value = left.sort((one, other) => one.key - other.key);
-  } else {
+  if (!failed) {
     emit('imported');
   }
 }
@@ -107,7 +118,7 @@ function close() {
   if (saving.value) {
     return;
   }
-  if (added) {
+  if (added.value.length) {
     emit('imported');
   } else {
     emit('close');
@@ -128,37 +139,39 @@ function close() {
     <p v-else-if="error" class="app_error alert_error import_error" role="alert">{{ error }}</p>
     <template v-else>
       <p class="import_note">{{ t.transfer.note }}</p>
-      <ul class="import_list">
-        <li v-for="item in items" :key="item.key" :data-testid="`import_rule_${item.key}`">
-          <strong>{{ item.name }}</strong>
-          <span v-if="item.rule" class="import_note">{{ detail(item) }}</span>
-          <ul v-if="item.issues.length" class="import_issues">
-            <li
-              v-for="issue in item.issues"
-              :key="issue.text"
-              :class="issue.level === 'error' ? 'issue_error' : 'issue_warning'"
-            >
-              {{ issue.level === 'error' ? t.transfer.error : t.transfer.warning }}
-              {{ issue.text }}
-            </li>
-          </ul>
-          <label
-            v-if="item.password && !refused(item)"
-            class="dialog_field"
-            :for="`import-password-${item.key}`"
+      <RuleChoice
+        v-slot="{ choice: { item }, selected }"
+        v-model="chosen"
+        :choices="choices"
+        :disabled="saving"
+        testid="import_rule"
+      >
+        <ul v-if="item.issues.length" class="import_issues">
+          <li
+            v-for="issue in item.issues"
+            :key="issue.text"
+            :class="issue.level === 'error' ? 'issue_error' : 'issue_warning'"
           >
-            {{
-              item.password === 'archive' ? t.transfer.archivePassword : t.transfer.encryptPassword
-            }}
-            <PasswordInput
-              :id="`import-password-${item.key}`"
-              v-model="passwords[item.key]"
-              kind="new"
-              :disabled="saving"
-            />
-          </label>
-        </li>
-      </ul>
+            {{ issue.level === 'error' ? t.transfer.error : t.transfer.warning }}
+            {{ issue.text }}
+          </li>
+        </ul>
+        <label
+          v-if="item.password && selected"
+          class="dialog_field"
+          :for="`import-password-${item.key}`"
+        >
+          {{
+            item.password === 'archive' ? t.transfer.archivePassword : t.transfer.encryptPassword
+          }}
+          <PasswordInput
+            :id="`import-password-${item.key}`"
+            v-model="passwords[item.key]"
+            kind="new"
+            :disabled="saving"
+          />
+        </label>
+      </RuleChoice>
     </template>
   </OperationModal>
 </template>
@@ -178,25 +191,6 @@ function close() {
   color: var(--nas-muted);
   font-size: 0.875rem;
   line-height: 1.4;
-}
-
-.import_list {
-  display: grid;
-  gap: 10px;
-  max-height: 46vh;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-
-  > li {
-    display: grid;
-    gap: 6px;
-    padding: 12px;
-    border: 1px solid var(--nas-border);
-    border-radius: 8px;
-    overflow-wrap: anywhere;
-  }
 }
 
 .import_issues {

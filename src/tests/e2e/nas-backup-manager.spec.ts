@@ -300,13 +300,26 @@ test('exports the rules and imports them as new ones after the recap', async ({ 
   const created = await page.request.post('/api/rules', { data: rule('transfer', 'Shared') });
   expect(created.status(), await created.text()).toBe(201);
 
+  const paused = { ...rule('transfer-off', 'Paused'), enabled: false };
+  expect((await page.request.post('/api/rules', { data: paused })).status()).toBe(201);
+
   await page.goto('/');
-  const waiting = page.waitForEvent('download');
   await page.getByTestId('rules_export').click();
+  const choice = page.getByRole('dialog', { name: 'Esporta regole' });
+  await choice.getByTestId('export_rule_all_switch').click();
+  await expect(choice.getByRole('button', { name: 'Esporta 0 regole' })).toBeDisabled();
+  await choice.getByRole('listitem').filter({ hasText: 'Shared' }).locator('label').click();
+  await choice.getByRole('listitem').filter({ hasText: 'Paused' }).locator('label').click();
+  await page.screenshot({ path: test.info().outputPath('export.png') });
+  const waiting = page.waitForEvent('download');
+  await choice.getByRole('button', { name: 'Esporta 2 regole' }).click();
   const download = await waiting;
   expect(download.suggestedFilename()).toMatch(/^nas-backup-rules-.*\.json$/);
   const file = JSON.parse(readFileSync(await download.path(), 'utf8'));
-  file.rules = file.rules.filter((item: { name: string }) => item.name === 'Shared');
+  expect(file.rules.map((item: BackupRule) => [item.name, item.enabled]).sort()).toEqual([
+    ['Paused', false],
+    ['Shared', true],
+  ]);
 
   await page.getByTestId('rules_import_file').setInputFiles({
     name: 'rules.json',
@@ -314,7 +327,9 @@ test('exports the rules and imports them as new ones after the recap', async ({ 
     buffer: Buffer.from(JSON.stringify(file)),
   });
   const recap = page.getByRole('dialog', { name: 'Importa regole' });
-  await expect(recap.getByTestId('import_rule_0')).toContainText('Shared');
+  await expect(recap.locator('label').filter({ hasText: 'Shared' })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('import.png') });
+  await recap.locator('label').filter({ hasText: 'Paused' }).click();
   await expect(recap).toContainText('Esiste già una regola con questo nome.');
   await recap.getByRole('button', { name: 'Importa 1 regola' }).click();
   await expect(recap).toHaveCount(0);

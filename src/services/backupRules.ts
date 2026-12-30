@@ -280,7 +280,8 @@ function isListedRule(value: unknown): value is ListedRule {
   return (
     (listed.lastRun === null || isLastRun(listed.lastRun)) &&
     (listed.nextRunAt === null || typeof listed.nextRunAt === 'number') &&
-    typeof listed.running === 'boolean'
+    typeof listed.running === 'boolean' &&
+    typeof listed.missingPassword === 'boolean'
   );
 }
 

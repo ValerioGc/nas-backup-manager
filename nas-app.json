@@ -16,7 +16,13 @@
   "ui": {
     "protocol": 1
   },
-  "provides": [],
+  "provides": [
+    {
+      "capability": "config",
+      "version": 1,
+      "endpoint": "/internal/config"
+    }
+  ],
   "permissions": {
     "paths": ["/srv/storage"],
     "packages": ["7zip"],

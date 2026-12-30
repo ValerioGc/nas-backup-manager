@@ -15,7 +15,13 @@ const saved: BackupRule[] = [];
 vi.mock('@/services/backupRules', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/backupRules')>()),
   fetchBackupRules: vi.fn(async () =>
-    saved.map((rule) => ({ ...rule, lastRun: null, nextRunAt: null, running: false })),
+    saved.map((rule) => ({
+      ...rule,
+      lastRun: null,
+      nextRunAt: null,
+      running: false,
+      missingPassword: false,
+    })),
   ),
   saveBackupRule: vi.fn(async (rule: BackupRule) => {
     saved.push(rule);

@@ -21,6 +21,14 @@ export type ImportCandidate = {
   issues: ImportIssue[];
 };
 
+/** A rule in the lists of the export and the import. */
+export type Choice = {
+  key: number;
+  name: string;
+  detail: string;
+  disabled?: boolean;
+};
+
 /** The NAS the rules are checked against. */
 export type ImportContext = {
   existing: BackupRule[];

@@ -1,4 +1,10 @@
-import { minuteOf, offAt, randomUuid, weekdayName } from '@valeriogc/nas-base-app';
+import {
+  describeSchedule,
+  minuteOf,
+  offAt,
+  randomUuid,
+  weekdayName,
+} from '@valeriogc/nas-base-app';
 import { scheduleWeekdays } from '@/composables/usePowerSchedule';
 import { locale, messages } from '@/i18n';
 import { cloudTarget, isBackupRule, ruleBody } from '@/services/backupRules';
@@ -99,6 +105,21 @@ export function readRulesFile(text: string): ImportCandidate[] {
   return content.rules.map((entry, key) => candidate(entry, key));
 }
 
+/** Section, time and state of a rule, as the lists of the export and the import show them. */
+export function describeRule(rule: BackupRule): string {
+  const text = messages[locale.value];
+  const parts = [
+    rule.schedule
+      ? describeSchedule(rule.schedule, locale.value, text.scheduleSummary)
+      : text.realTime,
+    rule.enabled ? text.ruleOn : text.ruleOff,
+  ];
+  if (rule.type !== 'rtl') {
+    parts.unshift(text.sections[rule.type]);
+  }
+  return parts.join(' · ');
+}
+
 const contains = (outer: string, inner: string) =>
   inner === outer || inner.startsWith(outer.endsWith('/') ? outer : `${outer}/`);
 const overlap = (one: string | null, other: string | null) =>
@@ -193,10 +214,11 @@ function issuesOf(
 export const refused = (item: ImportCandidate) =>
   item.issues.some((issue) => issue.level === 'error');
 
-/** Every rule against those of the NAS and those before it in the file. */
+/** Every rule against those of the NAS and the chosen ones before it in the file. */
 export function checkedRules(
   candidates: ImportCandidate[],
   context: ImportContext,
+  chosen: number[] = candidates.map((item) => item.key),
 ): ImportCandidate[] {
   const others = [...context.existing];
   const checks = [...context.checks];
@@ -207,7 +229,7 @@ export function checkedRules(
       return { ...item, issues: [{ level: 'error', text }] };
     }
     const checked = { ...item, issues: issuesOf(rule, checks.shift(), others, context) };
-    if (!refused(checked)) {
+    if (!refused(checked) && chosen.includes(item.key)) {
       others.push(rule);
     }
     return checked;

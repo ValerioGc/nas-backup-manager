@@ -28,7 +28,7 @@ import type { BackupRule, RuleForm, SectionCode, StepId } from '@/types/backup';
 const props = withDefaults(
   defineProps<{
     section: SectionCode;
-    initial?: BackupRule | null;
+    initial?: (BackupRule & { missingPassword?: boolean }) | null;
     saving?: boolean;
     saveError?: string | null;
   }>(),
@@ -240,7 +240,9 @@ function saveRule() {
         v-model:configurations="form.operationConfigurations"
         :required="form.sameDestination"
         :cloud="cloud"
-        :keep-password="Boolean(initial?.operationConfigurations.archive)"
+        :keep-password="
+          Boolean(initial?.operationConfigurations.archive) && !initial?.missingPassword
+        "
         :rule-id="initial?.id ?? null"
       />
       <DestinationOptionsStep

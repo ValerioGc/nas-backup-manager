@@ -105,6 +105,8 @@ export type ListedRule = BackupRule & {
   lastRun: LastRun | null;
   nextRunAt: number | null;
   running: boolean;
+  /** Imported without its password, it stays off until the password is entered. */
+  missingPassword: boolean;
 };
 
 export type OriginFilterStatus = 'updated' | 'created' | 'size' | 'name';

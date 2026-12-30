@@ -259,6 +259,7 @@ function listed(changes: Partial<ListedRule> = {}): ListedRule {
     },
     nextRunAt: Date.UTC(2026, 9, 11, 0, 0),
     running: false,
+    missingPassword: false,
     ...changes,
   };
 }
@@ -459,11 +460,18 @@ it('exports the rules of every section and opens the recap of a file', async () 
       lastRun: null,
       nextRunAt: null,
       running: false,
+      missingPassword: false,
     },
   ]);
   wrapper.unmount();
   wrapper = mount(App);
   await flushPromises();
   await wrapper.get('[data-testid="rules_export"]').trigger('click');
+  expect(wrapper.get('[data-testid="export_rule_0"]').text()).toContain(messages.en.ruleOn);
+  await wrapper.get('dialog [aria-label="Close"]').trigger('click');
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="rules_export"]').trigger('click');
+  await wrapper.get('dialog form').trigger('submit');
   expect(URL.createObjectURL).toHaveBeenCalledOnce();
+  expect(wrapper.find('dialog').exists()).toBe(false);
 });

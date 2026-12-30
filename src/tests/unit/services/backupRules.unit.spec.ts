@@ -65,6 +65,7 @@ const listed: ListedRule = {
   lastRun: { at: 1_790_000_000_000, status: 'failed', message: 'disk full', undated: 0 },
   nextRunAt: null,
   running: false,
+  missingPassword: false,
 };
 
 it('loads saved rules from the relative backend endpoint', async () => {

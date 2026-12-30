@@ -6,6 +6,7 @@ pub mod filters;
 pub mod rename;
 pub mod schedule;
 pub mod secrets;
+pub mod transfer;
 
 use crate::{
     launcher::{cipher, client::Launcher},
@@ -284,6 +285,8 @@ pub struct RuleView {
     /// Unix milliseconds, `None` for a rule that is real-time, disabled or not scheduled yet.
     pub next_run_at: Option<i64>,
     pub running: bool,
+    /// Imported without its password, it stays off until the password is entered.
+    pub missing_password: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -456,6 +459,7 @@ pub async fn list_rules(State(state): State<AppState>) -> Result<Json<Vec<RuleVi
         views.push(RuleView {
             next_run_at: state.runner.next_run(&id),
             running: state.runner.is_running(&id),
+            missing_password: missing_password(&stored.rule),
             rule: without_passwords(stored.rule),
             last_run,
         });
@@ -644,6 +648,14 @@ pub async fn switch_rule(
     UrlPath(id): UrlPath<String>,
     Json(switch): Json<Switch>,
 ) -> Result<StatusCode, ApiError> {
+    if switch.enabled {
+        let stored = load(&state.database, &state.secret_cipher, &id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("No such rule."))?;
+        if missing_password(&stored.rule) {
+            return Err(ApiError::bad_request("A password is required."));
+        }
+    }
     let switched = sqlx::query("UPDATE backup_rules SET enabled = ? WHERE id = ?")
         .bind(switch.enabled)
         .bind(&id)
@@ -838,7 +850,17 @@ pub async fn prepare_key(
     Ok(())
 }
 
-fn require_passwords(rule: &BackupRule) -> Result<(), ApiError> {
+/// Whether a rule lacks the password of its archives or the key of its encryption.
+pub fn missing_password(rule: &BackupRule) -> bool {
+    let configurations = &rule.operation_configurations;
+    configurations.passwords().any(String::is_empty)
+        || configurations
+            .encrypt
+            .as_ref()
+            .is_some_and(|encrypt| encrypt.lock().is_none())
+}
+
+pub fn require_passwords(rule: &BackupRule) -> Result<(), ApiError> {
     if rule
         .operation_configurations
         .passwords()

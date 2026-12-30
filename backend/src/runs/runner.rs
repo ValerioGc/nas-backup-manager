@@ -213,6 +213,7 @@ impl Runner {
         let stored = rules::load(&this.database, &this.cipher, id)
             .await?
             .ok_or_else(|| ApiError::not_found("No such rule."))?;
+        rules::require_passwords(&stored.rule)?;
         let cancel = {
             let mut active = this
                 .active
