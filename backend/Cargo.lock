@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "nas-backup-manager-axum"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "aes-gcm",
  "axum",
