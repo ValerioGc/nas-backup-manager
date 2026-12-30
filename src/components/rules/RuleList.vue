@@ -24,7 +24,6 @@ const props = defineProps<{
   actionError: string | null;
   emptyIcon: string;
   canAdd: boolean;
-  canExport: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -51,10 +50,13 @@ const columns = computed<ListColumn[]>(() => [
   { key: 'createdAt', label: t.value.columns.createdAt },
 ]);
 
+/** What an imported rule still needs before it can be turned on. */
+const missing = (rule: ListedRule) => [
+  ...(rule.missingPassword ? [t.value.missingPassword] : []),
+  ...rule.missingFolders.map((kind) => t.value.missingFolders[kind]),
+];
+
 function nextRun(rule: ListedRule): string {
-  if (rule.missingPassword) {
-    return t.value.missingPassword;
-  }
   if (!rule.enabled) {
     return t.value.ruleOff;
   }
@@ -71,6 +73,7 @@ const rows = computed(() =>
     name: rule.name,
     schedule: rule.schedule ? scheduleKind(rule.schedule, t.value.frequencyNames) : null,
     nextRun: nextRun(rule),
+    missing: missing(rule),
     createdAt: new Date(rule.createdAt).toLocaleDateString(locale.value),
   })),
 );
@@ -123,6 +126,7 @@ function confirmDelete(keyPassword = '') {
         @change="chooseFile"
       />
       <button
+        v-if="canAdd"
         type="button"
         class="app_button transfer_button"
         data-testid="rules_import"
@@ -132,9 +136,9 @@ function confirmDelete(keyPassword = '') {
         {{ t.transfer.import }}
       </button>
       <button
+        v-if="canAdd && rules.length > 0"
         type="button"
         class="app_button transfer_button"
-        :disabled="!canExport"
         data-testid="rules_export"
         @click="emit('export')"
       >
@@ -150,7 +154,7 @@ function confirmDelete(keyPassword = '') {
       </p>
     </template>
 
-    <template #cell_enabled="{ row: { rule } }">
+    <template #cell_enabled="{ row: { rule, missing: lacking } }">
       <label class="rule_switch">
         <input
           type="checkbox"
@@ -158,7 +162,7 @@ function confirmDelete(keyPassword = '') {
           :name="`rule_enabled_${rule.id}`"
           :checked="rule.enabled"
           :aria-checked="rule.enabled"
-          :disabled="busy(rule) || rule.missingPassword"
+          :disabled="busy(rule) || lacking.length > 0"
           :aria-label="named(t.ruleActions.enable, rule)"
           :data-testid="`rule_enabled_${rule.id}`"
           @change="emit('switch', rule, ($event.target as HTMLInputElement).checked)"
@@ -181,12 +185,19 @@ function confirmDelete(keyPassword = '') {
       <RuleRunStatus :running="rule.running" :last-run="rule.lastRun" />
     </template>
 
-    <template #actions="{ row: { rule } }">
+    <template #cell_nextRun="{ row }">
+      <ul v-if="row.missing.length" class="rule_missing">
+        <li v-for="text in row.missing" :key="text">{{ text }}</li>
+      </ul>
+      <template v-else>{{ row.nextRun }}</template>
+    </template>
+
+    <template #actions="{ row: { rule, missing: lacking } }">
       <div class="rule_actions">
         <button
           type="button"
           class="app_button app_button--icon"
-          :disabled="busy(rule) || rule.missingPassword"
+          :disabled="busy(rule) || lacking.length > 0"
           :aria-label="runLabel(rule)"
           :title="runLabel(rule)"
           :data-testid="`rule_run_${rule.id}`"
@@ -251,6 +262,13 @@ function confirmDelete(keyPassword = '') {
 
 .transfer_button {
   --app-icon-size: 16px;
+}
+
+.rule_missing {
+  margin: 0;
+  padding: 0;
+  color: var(--tone-warning);
+  list-style: none;
 }
 
 .rule_actions {

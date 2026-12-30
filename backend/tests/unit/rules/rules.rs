@@ -778,20 +778,18 @@ async fn checks_rules_without_saving_them() {
         State(state.clone()),
         Json(vec![archived, elsewhere, nameless, cloud]),
     )
-    .await
-    .expect("checked");
-    let check = |valid, origin, destination| RuleCheck {
+    .await;
+    let check = |valid, missing: &[&'static str]| RuleCheck {
         valid,
-        origin,
-        destination,
+        missing: missing.to_vec(),
     };
     assert_eq!(
         checks,
         [
-            check(true, true, true),
-            check(true, false, false),
-            check(false, true, true),
-            check(true, true, true),
+            check(true, &[]),
+            check(true, &["origin", "destination"]),
+            check(false, &[]),
+            check(true, &["cloud"]),
         ]
     );
     assert!(listed(&state).await.is_empty());

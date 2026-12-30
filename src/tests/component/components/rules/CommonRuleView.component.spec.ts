@@ -21,6 +21,7 @@ vi.mock('@/services/backupRules', async (importOriginal) => ({
       nextRunAt: null,
       running: false,
       missingPassword: false,
+      missingFolders: [],
     })),
   ),
   saveBackupRule: vi.fn(async (rule: BackupRule) => {

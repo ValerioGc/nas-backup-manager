@@ -4,6 +4,7 @@ import {
   checkBackupRules,
   deleteBackupRule,
   hasOwnKey,
+  importBackupRules,
   extensionsValid,
   fetchBackupRules,
   filtersComplete,
@@ -66,6 +67,7 @@ const listed: ListedRule = {
   nextRunAt: null,
   running: false,
   missingPassword: false,
+  missingFolders: [],
 };
 
 it('loads saved rules from the relative backend endpoint', async () => {
@@ -347,7 +349,7 @@ it('tells whether a rule encrypts with a key of its own', () => {
 });
 
 it('checks rules on the NAS and refuses an answer that does not match them', async () => {
-  const answer = [{ valid: true, origin: false, destination: true }];
+  const answer = [{ valid: true, missing: ['origin'] }];
   const fetcher = vi.fn(async () => new Response(JSON.stringify(answer)));
   vi.stubGlobal('fetch', fetcher);
   expect(await checkBackupRules([backupRule()])).toEqual(answer);
@@ -357,4 +359,15 @@ it('checks rules on the NAS and refuses an answer that does not match them', asy
   );
   await expect(checkBackupRules([])).rejects.toThrow();
   vi.unstubAllGlobals();
+});
+
+it('imports rules and reads the reasons of the refused ones', async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify([null, 'Refused'])));
+  vi.stubGlobal('fetch', fetcher);
+  expect(await importBackupRules([backupRule(), backupRule()])).toEqual([null, 'Refused']);
+  expect(fetcher).toHaveBeenCalledWith(
+    'api/rules/import',
+    expect.objectContaining({ method: 'POST' }),
+  );
+  await expect(importBackupRules([backupRule()])).rejects.toThrow();
 });

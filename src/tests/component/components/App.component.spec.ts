@@ -188,12 +188,12 @@ it.each<SectionCode>(['scheduled', 'rtl'])(
   },
 );
 
+const section = (name: SectionCode) =>
+  wrapper!.findAll('nav button').find((item) => item.text() === messages.en.sections[name])!;
+
 it('points the Cloud page to the cloud disks of the disk manager', async () => {
   wrapper = mount(App);
   await flushPromises();
-  const section = (name: SectionCode) =>
-    wrapper!.findAll('nav button').find((item) => item.text() === messages.en.sections[name])!;
-
   answerCloudDisks([]);
   await section('cloud').trigger('click');
   await flushPromises();
@@ -260,6 +260,7 @@ function listed(changes: Partial<ListedRule> = {}): ListedRule {
     nextRunAt: Date.UTC(2026, 9, 11, 0, 0),
     running: false,
     missingPassword: false,
+    missingFolders: [],
     ...changes,
   };
 }
@@ -433,7 +434,7 @@ it('exports the rules of every section and opens the recap of a file', async () 
   vi.mocked(fetchBackupRules).mockResolvedValueOnce([]);
   wrapper = mount(App);
   await flushPromises();
-  expect(wrapper.get('[data-testid="rules_export"]').attributes('disabled')).toBeDefined();
+  expect(wrapper.find('[data-testid="rules_export"]').exists()).toBe(false);
 
   const input = wrapper.get<HTMLInputElement>('[data-testid="rules_import_file"]');
   const choose = async (file: File) => {
@@ -461,11 +462,14 @@ it('exports the rules of every section and opens the recap of a file', async () 
       nextRunAt: null,
       running: false,
       missingPassword: false,
+      missingFolders: [],
     },
   ]);
   wrapper.unmount();
   wrapper = mount(App);
   await flushPromises();
+  expect(wrapper.find('[data-testid="rules_export"]').exists()).toBe(false);
+  await section('rtl').trigger('click');
   await wrapper.get('[data-testid="rules_export"]').trigger('click');
   expect(wrapper.get('[data-testid="export_rule_0"]').text()).toContain(messages.en.ruleOn);
   await wrapper.get('dialog [aria-label="Close"]').trigger('click');
@@ -474,4 +478,44 @@ it('exports the rules of every section and opens the recap of a file', async () 
   await wrapper.get('dialog form').trigger('submit');
   expect(URL.createObjectURL).toHaveBeenCalledOnce();
   expect(wrapper.find('dialog').exists()).toBe(false);
+});
+
+it('shows import and export of the cloud section only when they have a use', async () => {
+  const shown = (id: string) => wrapper!.find(`[data-testid="rules_${id}"]`).exists();
+  const openCloud = async () => {
+    wrapper = mount(App);
+    await flushPromises();
+    await section('cloud').trigger('click');
+    await flushPromises();
+  };
+  vi.mocked(fetchBackupRules).mockResolvedValue([listed()]);
+  answerCloudDisks([]);
+  await openCloud();
+  expect([shown('import'), shown('export')]).toEqual([false, false]);
+  wrapper?.unmount();
+
+  answerCloudDisks([{ id: 'c-1', name: 'Drive', connected: true }]);
+  await openCloud();
+  expect([shown('import'), shown('export')]).toEqual([true, false]);
+  wrapper?.unmount();
+
+  vi.mocked(fetchBackupRules).mockResolvedValue([listed({ type: 'cloud' })]);
+  await openCloud();
+  expect([shown('import'), shown('export')]).toEqual([true, true]);
+});
+
+it('marks a rule without its folders and does not let it be turned on or run', async () => {
+  vi.mocked(fetchBackupRules).mockResolvedValue([
+    listed({ enabled: false, missingPassword: true, missingFolders: ['origin'] }),
+  ]);
+  wrapper = mount(App);
+  await flushPromises();
+  expect(wrapper.findAll('.rule_missing li').map((item) => item.text())).toEqual([
+    messages.en.missingPassword,
+    messages.en.missingFolders.origin,
+  ]);
+  for (const id of ['rule_enabled_photos', 'rule_run_photos']) {
+    expect(wrapper.get(`[data-testid="${id}"]`).attributes('disabled')).toBeDefined();
+  }
+  expect(wrapper.get('[data-testid="rule_edit_photos"]').attributes('disabled')).toBeUndefined();
 });

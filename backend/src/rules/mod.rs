@@ -3,6 +3,7 @@
 //! the engine creates.
 
 pub mod filters;
+pub mod folders;
 pub mod rename;
 pub mod schedule;
 pub mod secrets;
@@ -27,7 +28,6 @@ use std::{
     collections::{hash_map::DefaultHasher, HashMap},
     hash::{Hash, Hasher},
     path::{Component, Path},
-    sync::Arc,
 };
 
 const MAX_NAME: usize = 80;
@@ -287,6 +287,8 @@ pub struct RuleView {
     pub running: bool,
     /// Imported without its password, it stays off until the password is entered.
     pub missing_password: bool,
+    /// Imported without these folders, it stays off until they are there or others are chosen.
+    pub missing_folders: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +296,8 @@ pub struct StoredRule {
     pub rule: BackupRule,
     pub archive_path: Option<String>,
     pub archive_fingerprint: Option<String>,
+    /// The import did not find its folders on this NAS.
+    pub folders_missing: bool,
 }
 
 /// Rule columns shared by every query that reads a rule.
@@ -303,7 +307,7 @@ macro_rules! columns {
          destination_path, cloud_path, same_destination, sync_mode, schedule_frequency,
          schedule_minute, schedule_weekday, schedule_day, schedule_month, duplicate_resolution,
          verify_archived, last_run_at, last_run_status, last_run_message, last_run_undated,
-         archive_path, archive_fingerprint"
+         archive_path, archive_fingerprint, folders_missing"
     };
 }
 
@@ -383,6 +387,7 @@ fn stored_rule(
             rule,
             archive_path: row.try_get("archive_path").map_err(get)?,
             archive_fingerprint: row.try_get("archive_fingerprint").map_err(get)?,
+            folders_missing: row.try_get("folders_missing").map_err(get)?,
         },
         last_run,
     ))
@@ -452,14 +457,28 @@ pub fn without_passwords(mut rule: BackupRule) -> BackupRule {
 }
 
 pub async fn list_rules(State(state): State<AppState>) -> Result<Json<Vec<RuleView>>, ApiError> {
+    // Read before the outcomes, or a run ending in between would look as if it never ran.
+    let running = state.runner.running();
     let rules = load_all(&state.database, &state.secret_cipher).await?;
+    let unsure = rules
+        .iter()
+        .filter(|(stored, _)| stored.folders_missing)
+        .map(|(stored, _)| stored.rule.clone())
+        .collect();
+    let mut missing = folders::missing(&state.runner, unsure).await.into_iter();
     let mut views = Vec::with_capacity(rules.len());
     for (stored, last_run) in rules {
+        let missing_folders = if stored.folders_missing {
+            missing.next().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let id = stored.rule.id.clone();
         views.push(RuleView {
             next_run_at: state.runner.next_run(&id),
-            running: state.runner.is_running(&id),
+            running: running.contains(&id),
             missing_password: missing_password(&stored.rule),
+            missing_folders,
             rule: without_passwords(stored.rule),
             last_run,
         });
@@ -482,7 +501,14 @@ pub async fn create_rule(
     require_passwords(&rule)?;
     own_cloud_folder(&state.database, &rule).await?;
     prepare_key(state.runner.launcher(), &mut rule, None).await?;
-    save(&state.database, &state.secret_cipher, &rule, Records::Keep).await?;
+    save(
+        &state.database,
+        &state.secret_cipher,
+        &rule,
+        Records::Keep,
+        false,
+    )
+    .await?;
     state.runner.rules_changed(Some(&rule.id)).await;
     Ok((StatusCode::CREATED, Json(without_passwords(rule))))
 }
@@ -491,42 +517,27 @@ pub async fn create_rule(
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct RuleCheck {
     pub valid: bool,
-    pub origin: bool,
-    /// The disk only, since a run creates the folder.
-    pub destination: bool,
+    /// Folders the NAS does not have, without which the rule comes in turned off.
+    pub missing: Vec<&'static str>,
 }
 
 /// Checks rules without saving them. Their passwords are not asked for.
 pub async fn check_rules(
     State(state): State<AppState>,
-    Json(rules): Json<Vec<BackupRule>>,
-) -> Result<Json<Vec<RuleCheck>>, ApiError> {
-    let runner = Arc::clone(&state.runner);
-    tokio::task::spawn_blocking(move || {
-        let storage = runner.storage();
-        let found = |path: Option<&str>| {
-            path.is_none_or(|path| {
-                storage
-                    .as_ref()
-                    .is_ok_and(|storage| storage.resolve(path, false).is_ok())
-            })
-        };
+    Json(mut rules): Json<Vec<BackupRule>>,
+) -> Json<Vec<RuleCheck>> {
+    rules.iter_mut().for_each(folders::drop_unusable);
+    let missing = folders::missing(&state.runner, rules.clone()).await;
+    Json(
         rules
             .into_iter()
-            .map(|rule| RuleCheck {
-                origin: found(rule.folders.origin.as_deref()),
-                destination: found(rule.folders.destination.as_deref().and_then(disk_of)),
-                valid: normalized(rule).is_ok_and(|rule| validate_rule(&rule).is_ok()),
+            .zip(missing)
+            .map(|(rule, missing)| RuleCheck {
+                valid: normalized(rule).is_ok_and(|rule| validate_settings(&rule).is_ok()),
+                missing,
             })
-            .collect()
-    })
-    .await
-    .map(Json)
-    .map_err(ApiError::internal)
-}
-
-fn disk_of(path: &str) -> Option<&str> {
-    path.split('/').find(|part| !part.is_empty())
+            .collect(),
+    )
 }
 
 pub async fn update_rule(
@@ -554,7 +565,16 @@ pub async fn update_rule(
     // After a change of origin, destination or sync mode the previous copies no longer belong to
     // the rule and stay where they are.
     let records = records_after(&rule, &current.rule);
-    save(&state.database, &state.secret_cipher, &rule, records).await?;
+    let missing = current.folders_missing && folders::any_missing(&state.runner, &rule).await;
+    rule.enabled &= !missing;
+    save(
+        &state.database,
+        &state.secret_cipher,
+        &rule,
+        records,
+        missing,
+    )
+    .await?;
     state.runner.rules_changed(Some(&id)).await;
     Ok(Json(without_passwords(rule)))
 }
@@ -655,13 +675,17 @@ pub async fn switch_rule(
         if missing_password(&stored.rule) {
             return Err(ApiError::bad_request("A password is required."));
         }
+        folders::require(&state.runner, &stored).await?;
     }
-    let switched = sqlx::query("UPDATE backup_rules SET enabled = ? WHERE id = ?")
-        .bind(switch.enabled)
-        .bind(&id)
-        .execute(&state.database)
-        .await
-        .map_err(ApiError::internal)?;
+    let switched = sqlx::query(
+        "UPDATE backup_rules SET enabled = ?1, folders_missing = folders_missing AND NOT ?1
+         WHERE id = ?2",
+    )
+    .bind(switch.enabled)
+    .bind(&id)
+    .execute(&state.database)
+    .await
+    .map_err(ApiError::internal)?;
     if switched.rows_affected() == 0 {
         return Err(ApiError::not_found("No such rule."));
     }
@@ -876,6 +900,7 @@ async fn save(
     cipher: &Aes256Gcm,
     rule: &BackupRule,
     records: Records,
+    folders_missing: bool,
 ) -> Result<(), ApiError> {
     let operation_data = encrypt_operation_data(rule, cipher)?;
     let schedule = rule.schedule.as_ref();
@@ -885,8 +910,9 @@ async fn save(
         "INSERT INTO backup_rules
          (id, rule_type, name, created_at, enabled, operation_data, origin_path, destination_path,
           cloud_path, same_destination, sync_mode, schedule_frequency, schedule_minute,
-          schedule_weekday, schedule_day, schedule_month, duplicate_resolution, verify_archived)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          schedule_weekday, schedule_day, schedule_month, duplicate_resolution, verify_archived,
+          folders_missing)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
              rule_type = excluded.rule_type,
              name = excluded.name,
@@ -903,7 +929,8 @@ async fn save(
              schedule_day = excluded.schedule_day,
              schedule_month = excluded.schedule_month,
              duplicate_resolution = excluded.duplicate_resolution,
-             verify_archived = excluded.verify_archived",
+             verify_archived = excluded.verify_archived,
+             folders_missing = excluded.folders_missing",
     )
     .bind(&rule.id)
     .bind(&rule.rule_type)
@@ -923,6 +950,7 @@ async fn save(
     .bind(schedule.and_then(|schedule| schedule.month))
     .bind(rule.duplicate_resolution.map(DuplicateResolution::id))
     .bind(rule.verify_archived_files)
+    .bind(folders_missing)
     .execute(&mut *transaction)
     .await
     .map_err(ApiError::internal)?;
@@ -975,6 +1003,12 @@ async fn save(
 }
 
 pub fn validate_rule(rule: &BackupRule) -> Result<(), ApiError> {
+    validate_settings(rule)?;
+    validate_folders(rule)
+}
+
+/// Everything of a rule but its folders.
+fn validate_settings(rule: &BackupRule) -> Result<(), ApiError> {
     if rule.id.trim().is_empty() || rule.id.len() > 128 {
         return Err(ApiError::bad_request(
             "Rule id must contain 1 to 128 characters.",
@@ -996,7 +1030,6 @@ pub fn validate_rule(rule: &BackupRule) -> Result<(), ApiError> {
             "Only a real-time backup writes into its own origin.",
         ));
     }
-    validate_folders(rule)?;
     validate_schedule(&rule.rule_type, rule.schedule.as_ref())?;
     validate_operations(rule)?;
     if rule.rule_type != "cloud" && rule.duplicate_resolution.is_none() {
@@ -1119,15 +1152,20 @@ fn validate_operation_options(
     Ok(())
 }
 
+/// The kinds of folder a rule works on.
+fn required_folders(rule: &BackupRule) -> &'static [&'static str] {
+    match (rule.rule_type.as_str(), rule.same_destination) {
+        ("scheduled", _) | ("rtl", false) => &["origin", "destination"],
+        ("rtl", true) => &["origin"],
+        _ => &["origin", "cloud"],
+    }
+}
+
 /// Absolute paths without `..` or NUL. Origin and destination never contain each other, and a
 /// mirror never targets a whole disk.
 pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
     let folders = &rule.folders;
-    let required: &[&str] = match (rule.rule_type.as_str(), rule.same_destination) {
-        ("scheduled", _) | ("rtl", false) => &["origin", "destination"],
-        ("rtl", true) => &["origin"],
-        _ => &["origin", "cloud"],
-    };
+    let required = required_folders(rule);
     for (kind, path) in [
         ("origin", &folders.origin),
         ("destination", &folders.destination),
@@ -1161,6 +1199,10 @@ pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
             "A cloud backup needs a cloud disk and a folder in it.",
         ));
     }
+    separate_folders(folders, rule.sync_mode)
+}
+
+fn separate_folders(folders: &RuleFolders, mode: SyncMode) -> Result<(), ApiError> {
     if let (Some(origin), Some(destination)) = (&folders.origin, &folders.destination) {
         let (origin, destination) = (Path::new(origin), Path::new(destination));
         if destination.starts_with(origin) || origin.starts_with(destination) {
@@ -1172,7 +1214,7 @@ pub fn validate_folders(rule: &BackupRule) -> Result<(), ApiError> {
             .components()
             .filter(|component| matches!(component, Component::Normal(_)))
             .count();
-        if rule.sync_mode == SyncMode::Mirror && depth < 2 {
+        if mode == SyncMode::Mirror && depth < 2 {
             return Err(ApiError::bad_request(
                 "A mirror cannot use a whole disk as its destination, choose a folder in it.",
             ));

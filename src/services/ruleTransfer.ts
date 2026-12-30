@@ -7,7 +7,7 @@ import {
 } from '@valeriogc/nas-base-app';
 import { scheduleWeekdays } from '@/composables/usePowerSchedule';
 import { locale, messages } from '@/i18n';
-import { cloudTarget, isBackupRule, ruleBody } from '@/services/backupRules';
+import { isBackupRule, ruleBody } from '@/services/backupRules';
 import type { BackupRule, RuleSchedule } from '@/types/backup';
 import type {
   ImportCandidate,
@@ -196,17 +196,8 @@ function issuesOf(
       text.off.replace('{time}', rule.schedule?.time ?? '').replace('{days}', () => days),
     );
   }
-  if (!check.origin) {
-    add('warning', text.missingOrigin);
-  }
-  if (!check.destination) {
-    add('warning', text.missingDestination);
-  }
-  if (
-    rule.folders.cloud !== null &&
-    !context.cloudDisks.includes(cloudTarget(rule.folders.cloud).disk)
-  ) {
-    add('warning', text.missingCloud);
+  for (const kind of check.missing) {
+    add('warning', `${messages[locale.value].missingFolders[kind]}.`);
   }
   return issues;
 }
@@ -228,7 +219,12 @@ export function checkedRules(
       const text = messages[locale.value].transfer.invalid;
       return { ...item, issues: [{ level: 'error', text }] };
     }
-    const checked = { ...item, issues: issuesOf(rule, checks.shift(), others, context) };
+    const check = checks.shift();
+    const checked = {
+      ...item,
+      rule: check?.missing.length ? { ...rule, enabled: false } : rule,
+      issues: issuesOf(rule, check, others, context),
+    };
     if (!refused(checked) && chosen.includes(item.key)) {
       others.push(rule);
     }

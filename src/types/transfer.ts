@@ -1,11 +1,11 @@
 import type { MinuteRange } from '@valeriogc/nas-base-app';
-import type { BackupRule } from './backup';
+import type { BackupRule, FolderKind } from './backup';
 
 /** What the backend finds of a rule on this NAS. */
 export type RuleCheck = {
   valid: boolean;
-  origin: boolean;
-  destination: boolean;
+  /** Folders the NAS does not have, without which the rule comes in turned off. */
+  missing: FolderKind[];
 };
 
 export type ImportIssue = { level: 'error' | 'warning'; text: string };
@@ -34,6 +34,5 @@ export type ImportContext = {
   existing: BackupRule[];
   checks: RuleCheck[];
   offRanges: MinuteRange[][];
-  cloudDisks: string[];
   encryptionReady: boolean;
 };

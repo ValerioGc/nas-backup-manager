@@ -107,6 +107,8 @@ export type ListedRule = BackupRule & {
   running: boolean;
   /** Imported without its password, it stays off until the password is entered. */
   missingPassword: boolean;
+  /** Imported without these folders, it stays off until they are there or others are chosen. */
+  missingFolders: FolderKind[];
 };
 
 export type OriginFilterStatus = 'updated' | 'created' | 'size' | 'name';

@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ImportRulesDialog from '@/components/rules/ImportRulesDialog.vue';
 import { setLocale } from '@/i18n';
-import { checkBackupRules, readEncryptionReady, saveBackupRule } from '@/services/backupRules';
+import { checkBackupRules, importBackupRules, readEncryptionReady } from '@/services/backupRules';
 import { requestPowerSchedule } from '@/services/nasShell';
 import { exportedRules, readRulesFile } from '@/services/ruleTransfer';
 import { stubDialog } from '@/tests/component/helpers/dialog';
@@ -13,10 +13,9 @@ vi.mock('@/services/backupRules', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/backupRules')>()),
   checkBackupRules: vi.fn(),
   readEncryptionReady: vi.fn(),
-  saveBackupRule: vi.fn(),
+  importBackupRules: vi.fn(),
 }));
 vi.mock('@/services/nasShell', () => ({ requestPowerSchedule: vi.fn() }));
-vi.mock('@/services/volumes', () => ({ fetchCloudDisks: vi.fn().mockResolvedValue([]) }));
 
 let wrapper: VueWrapper | undefined;
 
@@ -25,14 +24,12 @@ beforeEach(() => {
   setLocale('it');
   vi.mocked(checkBackupRules)
     .mockReset()
-    .mockImplementation(async (rules) =>
-      rules.map(() => ({ valid: true, origin: true, destination: true })),
-    );
+    .mockImplementation(async (rules) => rules.map(() => ({ valid: true, missing: [] })));
   vi.mocked(readEncryptionReady).mockResolvedValue(true);
   vi.mocked(requestPowerSchedule).mockResolvedValue({ schedule: { enabled: false, rules: [] } });
-  vi.mocked(saveBackupRule)
+  vi.mocked(importBackupRules)
     .mockReset()
-    .mockImplementation(async (rule) => rule);
+    .mockImplementation(async (rules) => rules.map(() => null));
 });
 afterEach(() => wrapper?.unmount());
 
@@ -53,6 +50,7 @@ async function open(rules: BackupRule[], existing: BackupRule[] = []) {
   return mounted;
 }
 
+const sent = () => vi.mocked(importBackupRules).mock.calls[0]?.[0] ?? [];
 const submit = (mounted: VueWrapper) => mounted.get<HTMLButtonElement>('button[type="submit"]');
 
 it('lists the names with their warnings and adds the rules once confirmed', async () => {
@@ -62,14 +60,13 @@ it('lists the names with their warnings and adds the rules once confirmed', asyn
     'Avviso. Esiste già una regola con questo nome.',
   );
   expect(mounted.get('[data-testid="import_rule_1"]').text()).toContain('Documents');
-  expect(saveBackupRule).not.toHaveBeenCalled();
+  expect(importBackupRules).not.toHaveBeenCalled();
 
   expect(submit(mounted).text()).toBe('Importa 2 regole');
   await mounted.get('form').trigger('submit');
   await flushPromises();
-  expect(saveBackupRule).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(saveBackupRule).mock.calls.every((call) => call[1] === undefined)).toBe(true);
-  expect(vi.mocked(saveBackupRule).mock.calls[0]?.[0].id).not.toBe('photos');
+  expect(sent()).toHaveLength(2);
+  expect(sent()[0]?.id).not.toBe('photos');
   expect(mounted.emitted('imported')).toHaveLength(1);
 });
 
@@ -88,16 +85,16 @@ it('asks for the passwords that are not in the file', async () => {
   await mounted.get('#import-password-1').setValue('long enough password');
   await mounted.get('form').trigger('submit');
   await flushPromises();
-  const [archive, encrypt] = vi.mocked(saveBackupRule).mock.calls.map(([rule]) => rule);
+  const [archive, encrypt] = sent();
   expect(archive?.operationConfigurations.archive?.password).toBe('secret');
   expect(encrypt?.operationConfigurations.encrypt?.password).toBe('long enough password');
 });
 
 it('leaves out a rule with an error and keeps the one the NAS refuses with its reason', async () => {
   vi.mocked(checkBackupRules).mockResolvedValue([
-    { valid: false, origin: true, destination: true },
-    { valid: true, origin: true, destination: true },
-    { valid: true, origin: true, destination: true },
+    { valid: false, missing: [] },
+    { valid: true, missing: [] },
+    { valid: true, missing: [] },
   ]);
   const mounted = await open([
     backupRule(),
@@ -112,7 +109,7 @@ it('leaves out a rule with an error and keeps the one the NAS refuses with its r
   );
   expect(submit(mounted).text()).toBe('Importa 2 regole');
 
-  vi.mocked(saveBackupRule).mockRejectedValueOnce(new Error('Refused'));
+  vi.mocked(importBackupRules).mockResolvedValueOnce(['Refused', null]);
   await mounted.get('form').trigger('submit');
   await flushPromises();
   expect(mounted.emitted('imported')).toBeUndefined();
@@ -143,9 +140,7 @@ it('adds only the chosen rules, with the state they have in the file', async () 
   expect(submit(mounted).text()).toBe('Importa 1 regola');
   await mounted.get('form').trigger('submit');
   await flushPromises();
-  expect(vi.mocked(saveBackupRule).mock.calls.map(([rule]) => [rule.name, rule.enabled])).toEqual([
-    ['Photos', false],
-  ]);
+  expect(sent().map((rule) => [rule.name, rule.enabled])).toEqual([['Photos', false]]);
   expect(mounted.emitted('imported')).toHaveLength(1);
 });
 
@@ -168,4 +163,25 @@ it('frees a rule from the conflict with another one left out', async () => {
   expect(second().disabled).toBe(true);
   await all.setValue(false);
   expect(submit(mounted).element.disabled).toBe(true);
+});
+
+it('imports turned off a rule whose folder is not on the NAS', async () => {
+  vi.mocked(checkBackupRules).mockResolvedValue([{ valid: true, missing: ['origin'] }]);
+  const mounted = await open([backupRule()]);
+  const text = mounted.get('[data-testid="import_rule_0"]').text();
+  expect(text).toContain('Disattivata');
+  expect(text).toContain('Avviso. Cartella origine non disponibile');
+  await mounted.get('form').trigger('submit');
+  await flushPromises();
+  expect(sent()[0]?.enabled).toBe(false);
+  expect(mounted.emitted('imported')).toHaveLength(1);
+});
+
+it('keeps every rule with the reason when the NAS does not answer', async () => {
+  vi.mocked(importBackupRules).mockRejectedValueOnce(new Error('Il NAS non risponde.'));
+  const mounted = await open([backupRule(), other()]);
+  await mounted.get('form').trigger('submit');
+  await flushPromises();
+  expect(mounted.findAll('.issue_error')).toHaveLength(2);
+  expect(mounted.emitted('imported')).toBeUndefined();
 });

@@ -22,6 +22,11 @@ export const en = {
   ruleOn: 'On',
   ruleOff: 'Off',
   missingPassword: 'Password missing',
+  missingFolders: {
+    origin: 'Source folder not available',
+    destination: 'Destination disk not available',
+    cloud: 'Cloud disk not available',
+  },
   never: 'Never run',
   lastRunAt: 'Last run {date}',
   runStatus: {
@@ -82,9 +87,6 @@ export const en = {
     sameDestination: 'Destination folder shared with {names}.',
     sameCloudFolder: 'Cloud folder already used by {names}, it will not be imported.',
     off: 'At {time} the NAS is off ({days}).',
-    missingOrigin: 'Source folder not found.',
-    missingDestination: 'Destination disk not connected.',
-    missingCloud: 'Cloud disk not connected.',
     encryptionOff: 'The encryption engine is not active.',
     archivePassword: 'Archive password',
     encryptPassword: 'Encryption password, at least 14 characters',

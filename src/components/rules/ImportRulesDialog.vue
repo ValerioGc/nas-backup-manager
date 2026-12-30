@@ -3,10 +3,9 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from '@/i18n';
 import { usePowerSchedule } from '@/composables/usePowerSchedule';
-import { checkBackupRules, readEncryptionReady, saveBackupRule } from '@/services/backupRules';
+import { checkBackupRules, importBackupRules, readEncryptionReady } from '@/services/backupRules';
 import { errorMessage } from '@/services/errors';
 import { checkedRules, describeRule, refused, withPassword } from '@/services/ruleTransfer';
-import { fetchCloudDisks } from '@/services/volumes';
 import type { BackupRule } from '@/types/backup';
 import type { ImportCandidate, ImportContext } from '@/types/transfer';
 
@@ -35,9 +34,8 @@ const error = ref('');
 onMounted(async () => {
   try {
     const rules = props.rules.flatMap((item) => (item.rule ? [item.rule] : []));
-    const [checks, cloudDisks, encryptionReady] = await Promise.all([
+    const [checks, encryptionReady] = await Promise.all([
       checkBackupRules(rules),
-      fetchCloudDisks(),
       readEncryptionReady(),
       power.load(),
     ]);
@@ -45,7 +43,6 @@ onMounted(async () => {
       existing: props.existing,
       checks,
       offRanges: power.ranges.value,
-      cloudDisks: cloudDisks.map((disk) => disk.id),
       encryptionReady,
     };
   } catch (cause) {
@@ -95,21 +92,25 @@ const importLabel = computed(() =>
 /** The rules added leave the list, the refused ones stay with their reason. */
 async function importRules() {
   saving.value = true;
-  let failed = false;
-  for (const item of accepted.value) {
-    if (!item.rule) {
-      continue;
-    }
-    try {
-      await saveBackupRule(withPassword(item.rule, passwords[item.key] ?? ''));
-      added.value.push(item.key);
-    } catch (cause) {
-      failures[item.key] = errorMessage(cause, t.value.errors.saveRule);
-      failed = true;
-    }
+  const sent = accepted.value.flatMap(({ key, rule }) =>
+    rule ? [{ key, rule: withPassword(rule, passwords[key] ?? '') }] : [],
+  );
+  let reasons: (string | null)[];
+  try {
+    reasons = await importBackupRules(sent.map((item) => item.rule));
+  } catch (cause) {
+    reasons = sent.map(() => errorMessage(cause, t.value.errors.saveRule));
   }
+  sent.forEach(({ key }, index) => {
+    const reason = reasons[index] ?? null;
+    if (reason === null) {
+      added.value.push(key);
+    } else {
+      failures[key] = reason;
+    }
+  });
   saving.value = false;
-  if (!failed) {
+  if (reasons.every((reason) => reason === null)) {
     emit('imported');
   }
 }

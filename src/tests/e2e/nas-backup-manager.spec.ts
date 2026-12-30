@@ -336,6 +336,35 @@ test('exports the rules and imports them as new ones after the recap', async ({ 
   await expect(page.getByRole('row', { name: /Shared/ })).toHaveCount(2);
 });
 
+test('imports turned off a rule whose folder is missing, until another one is there', async ({
+  page,
+}) => {
+  const lost = { ...rule('lost', 'Lost'), id: undefined, createdAt: undefined };
+  await page.goto('/');
+  await page.getByTestId('rules_import_file').setInputFiles({
+    name: 'rules.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ format: 'nas-backup-rules', version: 1, rules: [lost] })),
+  });
+  const recap = page.getByRole('dialog', { name: 'Importa regole' });
+  await expect(recap).toContainText('Cartella origine non disponibile');
+  await page.screenshot({ path: test.info().outputPath('import-missing.png') });
+  await recap.getByRole('button', { name: 'Importa 1 regola' }).click();
+  await expect(recap).toHaveCount(0);
+
+  const row = page.getByRole('row', { name: /Lost/ });
+  await expect(row).toContainText('Cartella origine non disponibile');
+  await expect(row.getByRole('switch')).toBeDisabled();
+  await page.screenshot({ path: test.info().outputPath('list-missing.png') });
+
+  mkdirSync(join(storage, 'lost', 'origin'), { recursive: true });
+  mkdirSync(join(storage, 'lost', 'backup'), { recursive: true });
+  await page.reload();
+  await expect(row).not.toContainText('non disponibile');
+  await expect(row.getByRole('switch')).toBeEnabled();
+  await expect(row.getByRole('switch')).not.toBeChecked();
+});
+
 test('in the dark theme of the launcher every icon is drawn light', async ({ page }) => {
   await page.route('**/backup-shell', (route) =>
     route.fulfill({

@@ -13,7 +13,7 @@ import { archivedRule, backupRule, encryptedRule } from '@/tests/component/helpe
 import type { BackupRule } from '@/types/backup';
 import type { ImportContext, RuleCheck } from '@/types/transfer';
 
-const fine: RuleCheck = { valid: true, origin: true, destination: true };
+const fine: RuleCheck = { valid: true, missing: [] };
 
 function found(rules: BackupRule[], context: Partial<ImportContext> = {}) {
   const candidates = readRulesFile(exportedRules(rules));
@@ -21,7 +21,6 @@ function found(rules: BackupRule[], context: Partial<ImportContext> = {}) {
     existing: [],
     checks: rules.map(() => fine),
     offRanges: [],
-    cloudDisks: ['c-1'],
     encryptionReady: true,
     ...context,
   }).map((item) => item.issues.map((issue) => `${issue.level} ${issue.text}`));
@@ -135,13 +134,13 @@ describe('the checks', () => {
     expect(
       found([backupRule()], {
         offRanges,
-        checks: [{ valid: true, origin: false, destination: false }],
+        checks: [{ valid: true, missing: ['origin', 'destination'] }],
       }),
     ).toEqual([
       [
         'warning Alle 02:00 il NAS è spento (lunedì).',
-        'warning Cartella origine non trovata.',
-        'warning Disco di destinazione non collegato.',
+        'warning Cartella origine non disponibile.',
+        'warning Disco di destinazione non disponibile.',
       ],
     ]);
   });
@@ -156,11 +155,16 @@ describe('the checks', () => {
         duplicateResolution: null,
       });
     expect(
-      found([cloud('A', '/c-1/Backup'), cloud('B', '/c-1/Backup/2026'), cloud('C', '/c-9/Backup')]),
+      found(
+        [cloud('A', '/c-1/Backup'), cloud('B', '/c-1/Backup/2026'), cloud('C', '/c-9/Backup')],
+        {
+          checks: [fine, fine, { valid: true, missing: ['cloud'] }],
+        },
+      ),
     ).toEqual([
       [],
       ['error Cartella cloud già usata da A, non verrà importata.'],
-      ['warning Disco cloud non collegato.'],
+      ['warning Disco cloud non disponibile.'],
     ]);
   });
 
@@ -174,7 +178,6 @@ describe('the checks', () => {
       existing: [],
       checks: [{ ...fine, valid: false }],
       offRanges: [],
-      cloudDisks: [],
       encryptionReady: true,
     });
     expect(items.map((item) => item.name)).toEqual(['Broken', 'Regola senza nome', 'Photos']);

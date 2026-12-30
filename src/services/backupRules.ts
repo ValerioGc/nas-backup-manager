@@ -24,6 +24,7 @@ import { locale, messages } from '@/i18n';
 import { reach } from '@/services/reach';
 
 const endpoint = 'api/rules';
+const folderKinds = new Set<FolderKind>(['origin', 'destination', 'cloud']);
 const sectionCodes = new Set<SectionCode>(['scheduled', 'cloud', 'rtl']);
 const fileOperations = new Set<FileOperation>(['batchRename', 'archive', 'encrypt']);
 const archiveScopes = new Set<ArchiveScope>(['folder', 'files']);
@@ -271,6 +272,10 @@ function isLastRun(value: unknown): value is LastRun {
   );
 }
 
+function isFolderKinds(value: unknown): value is FolderKind[] {
+  return Array.isArray(value) && value.every((kind) => folderKinds.has(kind as FolderKind));
+}
+
 function isListedRule(value: unknown): value is ListedRule {
   if (!isBackupRule(value)) {
     return false;
@@ -281,7 +286,8 @@ function isListedRule(value: unknown): value is ListedRule {
     (listed.lastRun === null || isLastRun(listed.lastRun)) &&
     (listed.nextRunAt === null || typeof listed.nextRunAt === 'number') &&
     typeof listed.running === 'boolean' &&
-    typeof listed.missingPassword === 'boolean'
+    typeof listed.missingPassword === 'boolean' &&
+    isFolderKinds(listed.missingFolders)
   );
 }
 
@@ -356,18 +362,27 @@ export async function saveBackupRule(rule: BackupRule, existing = false): Promis
 }
 
 function isRuleCheck(value: unknown): value is RuleCheck {
-  return (
-    isRecord(value) &&
-    (['valid', 'origin', 'destination'] as const).every(
-      (field) => typeof value[field] === 'boolean',
-    )
-  );
+  return isRecord(value) && typeof value.valid === 'boolean' && isFolderKinds(value.missing);
 }
 
 /** Whether the NAS accepts each rule and holds its folders, without saving anything. */
 export async function checkBackupRules(rules: BackupRule[]): Promise<RuleCheck[]> {
   const payload = await send(`${endpoint}/check`, json('POST', rules.map(ruleBody)));
   if (!Array.isArray(payload) || payload.length !== rules.length || !payload.every(isRuleCheck)) {
+    throw failure('invalidList');
+  }
+
+  return payload;
+}
+
+/** Adds the rules of a file. Answers for each the reason the NAS refused it, null when added. */
+export async function importBackupRules(rules: BackupRule[]): Promise<(string | null)[]> {
+  const payload = await send(`${endpoint}/import`, json('POST', rules.map(ruleBody)));
+  if (
+    !Array.isArray(payload) ||
+    payload.length !== rules.length ||
+    !payload.every((reason) => reason === null || typeof reason === 'string')
+  ) {
     throw failure('invalidList');
   }
 

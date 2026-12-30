@@ -260,6 +260,7 @@ fn router(state: AppState) -> Router {
             "/api/rules",
             get(rules::list_rules).post(rules::create_rule),
         )
+        .route("/api/rules/import", post(rules::transfer::add_rules))
         .route("/api/rules/check", post(rules::check_rules))
         .route(
             "/api/rules/{id}",

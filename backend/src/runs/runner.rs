@@ -23,7 +23,7 @@ use aes_gcm::Aes256Gcm;
 use serde_json::json;
 use sqlx::SqlitePool;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -135,6 +135,14 @@ impl Runner {
         &self.cipher
     }
 
+    /// The rules running now.
+    pub fn running(&self) -> HashSet<String> {
+        self.active
+            .lock()
+            .map(|active| active.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn is_running(&self, id: &str) -> bool {
         self.active
             .lock()
@@ -214,6 +222,7 @@ impl Runner {
             .await?
             .ok_or_else(|| ApiError::not_found("No such rule."))?;
         rules::require_passwords(&stored.rule)?;
+        rules::folders::require(this, &stored).await?;
         let cancel = {
             let mut active = this
                 .active

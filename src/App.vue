@@ -186,7 +186,6 @@ async function saveRule(rule: BackupRule) {
       :action-error="actionError"
       :empty-icon="sectionIcons[sectionCode]"
       :can-add="!inCloud || Boolean(cloudDisks?.length)"
-      :can-export="allRules.length > 0"
       @add="openRule(null)"
       @import="openRulesFile"
       @export="exporting = true"

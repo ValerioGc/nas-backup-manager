@@ -22,6 +22,11 @@ export const it = {
   ruleOn: 'Attiva',
   ruleOff: 'Disattivata',
   missingPassword: 'Password mancante',
+  missingFolders: {
+    origin: 'Cartella origine non disponibile',
+    destination: 'Disco di destinazione non disponibile',
+    cloud: 'Disco cloud non disponibile',
+  },
   never: 'Mai eseguita',
   lastRunAt: 'Ultima esecuzione {date}',
   runStatus: {
@@ -82,9 +87,6 @@ export const it = {
     sameDestination: 'Cartella di destinazione in comune con {names}.',
     sameCloudFolder: 'Cartella cloud già usata da {names}, non verrà importata.',
     off: 'Alle {time} il NAS è spento ({days}).',
-    missingOrigin: 'Cartella origine non trovata.',
-    missingDestination: 'Disco di destinazione non collegato.',
-    missingCloud: 'Disco cloud non collegato.',
     encryptionOff: 'Il motore di cifratura non è attivo.',
     archivePassword: 'Password dell’archivio',
     encryptPassword: 'Password della cifratura, almeno 14 caratteri',
